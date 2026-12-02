@@ -402,7 +402,6 @@ function saveMemo(id, number, memo) {
 }
 
 function getAttendanceData(id) {
-  const classInfo = getClassInfo_(id)
   const { sheet, header, lastCol } = getClassSheetAndHeader_(id)
   const dates = dateColumns_(header).map(d => d.date)
 
@@ -430,7 +429,7 @@ function getAttendanceData(id) {
   })
 
   return {
-    class: classInfo,
+    classId: id,
     students: students.map(s => ({ number: s.number, name: s.name, memo: s.memo })),
     dates,
     records,

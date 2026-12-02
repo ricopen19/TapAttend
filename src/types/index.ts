@@ -28,7 +28,7 @@ export interface AttendanceCell {
 }
 
 export interface AttendanceData {
-  class: SchoolClass
+  classId: string
   students: Student[]
   dates: string[]
   records: Record<string, Record<number, AttendanceCell>> // date -> 出席番号 -> cell
