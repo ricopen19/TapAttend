@@ -51,10 +51,10 @@ export const api = {
   syncRoster: (id: string) => run<Student[]>('syncRoster', id),
   saveMemo: (id: string, number: number, memo: string) => run<void>('saveMemo', id, number, memo),
   getAttendanceData: (id: string) => run<AttendanceData>('getAttendanceData', id),
-  addLesson: (id: string) => run<AttendanceData>('addLesson', id),
-  deleteLesson: (id: string, date: string) => run<AttendanceData>('deleteLesson', id, date),
+  addLesson: (id: string) => run<string>('addLesson', id),
+  deleteLesson: (id: string, date: string) => run<void>('deleteLesson', id, date),
   updateLessonDate: (id: string, oldDate: string, newDate: string) =>
-    run<AttendanceData>('updateLessonDate', id, oldDate, newDate),
+    run<void>('updateLessonDate', id, oldDate, newDate),
   saveAttendanceEdits: (id: string, edits: AttendanceEdit[]) =>
     run<void>('saveAttendanceEdits', id, edits),
 }
