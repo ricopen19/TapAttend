@@ -82,6 +82,6 @@ const ok = (r: ReturnType<typeof remainingLessons>) => {
     holidays: [{ date: '2026-12-14', name: '振替' }],
   }))
   eq(r.skipped.map(formatSkipped), ['12/13（日）〜12/17（木）冬休み'], '休業期間の中の祝日は祝日として出ない')
-  eq(r.count, 2, '回数は変わらない')
+  eq(r.count, 3, '回数は変わらない（12/7月2・12/9水1）')
 }
 console.log('remainingLessons: OK')
