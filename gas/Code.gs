@@ -329,17 +329,29 @@ function renameClass(id, gradeClass, subject, teacher) {
 const TIMETABLE_PATTERN = /^([月火水木金土][1-7])(,[月火水木金土][1-7])*$/
 const TIMETABLE_COL = 8
 
-function saveTimetable(id, timetable) {
-  const value = String(timetable || '').trim()
-  if (value && !TIMETABLE_PATTERN.test(value)) throw new Error('時間割の形式が不正です: ' + value)
+// 変わった複数クラスを1回の呼び出しで保存する（T46）。changes: [{ id, timetable }]。
+// 形式の検査と行の存在確認を先に全部済ませ、1件でも不正なら何も書かない。
+function saveTimetables(changes) {
+  const items = changes.map(c => {
+    const value = String(c.timetable || '').trim()
+    if (value && !TIMETABLE_PATTERN.test(value)) throw new Error('時間割の形式が不正です: ' + value)
+    return { id: c.id, value }
+  })
   withLock_(() => {
-    const row = findClassRow_(id)
-    if (!row) throw new Error('クラスが見つかりません: ' + id)
-    const header = row.listSheet.getRange(1, TIMETABLE_COL)
-    if (!header.getValue()) header.setValue('時間割') // 時間割列より前に作られた司令塔の自己修復
-    const cell = row.listSheet.getRange(row.rowIndex, TIMETABLE_COL)
-    cell.setNumberFormat('@')
-    cell.setValue(value)
+    const rows = items.map(it => {
+      const row = findClassRow_(it.id)
+      if (!row) throw new Error('クラスが見つかりません: ' + it.id)
+      return { row, value: it.value }
+    })
+    if (rows.length > 0) {
+      const header = rows[0].row.listSheet.getRange(1, TIMETABLE_COL)
+      if (!header.getValue()) header.setValue('時間割') // 時間割列より前に作られた司令塔の自己修復
+    }
+    rows.forEach(({ row, value }) => {
+      const cell = row.listSheet.getRange(row.rowIndex, TIMETABLE_COL)
+      cell.setNumberFormat('@')
+      cell.setValue(value)
+    })
   })
 }
 

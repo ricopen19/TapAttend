@@ -7,14 +7,16 @@ const todayYmd = () => {
 }
 
 // 「学年末試験まで あと12回」。予定の取得中・失敗中・対象の試験なしのときは何も出さない（失敗はサーバ側で原因が分かる）。
-export function RemainingLessons({ timetable, gradeClass, className = '' }: {
+export function RemainingLessons({ timetable, gradeClass, showNoExam = false, className = '' }: {
   timetable: string
   gradeClass: string
+  showNoExam?: boolean // 時間割はあるが対象の試験がこの先に無いとき「次の試験が未登録」を出す（クラス一覧用）
   className?: string
 }) {
   const { schedule } = useSchedule()
   const grade = parseInt(gradeClass, 10) // 先頭の数字＝学年（サーバの gradeOf_ と同じ規則）
   if (!schedule || Number.isNaN(grade)) return null
-  const text = formatRemaining(remainingLessons(timetable, grade, todayYmd(), schedule))
+  const r = remainingLessons(timetable, grade, todayYmd(), schedule)
+  const text = r.kind === 'none' && showNoExam ? '次の試験が未登録' : formatRemaining(r)
   return text ? <span className={`text-xs text-gray-500 dark:text-gray-400 ${className}`}>{text}</span> : null
 }

@@ -30,7 +30,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editSubject, setEditSubject] = useState('')
   const [editTeacher, setEditTeacher] = useState('')
-  const [editTimetable, setEditTimetable] = useState('')
+  const [showTimetable, setShowTimetable] = useState(false)
   const [busy, setBusy] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
   const [editError, setEditError] = useState<string | null>(null)
@@ -84,12 +84,22 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
     setEditError(null)
     try {
       await api.renameClass(c.id, c.gradeClass, subject, editTeacher.trim())
-      if (editTimetable !== c.timetable) await api.saveTimetable(c.id, editTimetable)
       setEditingId(null)
       load()
     } catch (e) {
       setEditError(e instanceof Error ? e.message : String(e))
     }
+  }
+
+  // 時間割（T46）: 変わったクラスを1回の呼び出しで保存し、一覧の値をその場で更新する
+  const saveTimetables = async (changes: { id: string; timetable: string }[]) => {
+    if (changes.length > 0) {
+      await api.saveTimetables(changes)
+      const next = new Map(changes.map(x => [x.id, x.timetable]))
+      classListCache = (classListCache ?? []).map(c => ({ ...c, timetable: next.get(c.id) ?? c.timetable }))
+      setClasses(classListCache)
+    }
+    setShowTimetable(false)
   }
 
   const deleteClass = async (id: string) => {
@@ -134,6 +144,12 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
     classes == null || !registered || classFilter === 'all' ? classes : classes.filter(matchesTeacher)
   const noMatch =
     registered && classFilter === 'mine' && classes != null && classes.length > 0 && visibleClasses?.length === 0
+
+  if (showTimetable) {
+    // 担当欄が登録名と完全一致するクラスだけ（空は含めない）
+    const mine = (classes ?? []).filter(c => c.teacher.trim() === teacherName.trim())
+    return <TimetableGrid classes={mine} onSave={saveTimetables} onCancel={() => setShowTimetable(false)} />
+  }
 
   return (
     <div className="p-4 max-w-lg mx-auto">
@@ -193,6 +209,13 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
           </div>
         )}
       </div>
+
+      <button
+        onClick={() => (registered ? setShowTimetable(true) : alert('先に担当教員名を登録してください'))}
+        className="text-sm text-blue-600 dark:text-blue-400 mb-2 mr-4"
+      >
+        時間割を登録
+      </button>
 
       <button
         onClick={() => setShowAddForm(v => !v)}
@@ -303,7 +326,6 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
                     placeholder="担当教員（任意）"
                     className="basis-full border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1 text-sm"
                   />
-                  <TimetableGrid value={editTimetable} onChange={setEditTimetable} />
                 </div>
                 {editError && <p className="text-red-500 text-xs mt-1">保存に失敗しました: {editError}</p>}
                 <div className="mt-2 flex">
@@ -327,7 +349,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
                   ) : (
                     <span className="ml-2 text-xs font-normal text-amber-600 dark:text-amber-400">担当未設定</span>
                   )}
-                  <RemainingLessons timetable={c.timetable} gradeClass={c.gradeClass} className="block mt-0.5 font-normal" />
+                  <RemainingLessons timetable={c.timetable} gradeClass={c.gradeClass} showNoExam className="block mt-0.5 font-normal" />
                 </button>
                 <button
                   onClick={() => onManageStudents(c.id, displayName(c))}
@@ -336,7 +358,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
                   生徒
                 </button>
                 <button
-                  onClick={() => { setEditingId(c.id); setEditSubject(c.subject); setEditTeacher(c.teacher); setEditTimetable(c.timetable); setEditError(null) }}
+                  onClick={() => { setEditingId(c.id); setEditSubject(c.subject); setEditTeacher(c.teacher); setEditError(null) }}
                   className="text-gray-500 dark:text-gray-400 text-xs px-2 py-1 border border-gray-300 dark:border-gray-600 rounded"
                 >
                   編集

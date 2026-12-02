@@ -1,47 +1,139 @@
+import { useState } from 'react'
+import type { SchoolClass } from '../types'
 import { DAYS, PERIODS, parseTimetable } from '../utils/remainingLessons'
 
-// 曜日（月〜土）× 時限（1〜7）。授業のあるマスをタップして付け外しする。値は `月1,水3` 形式。
-export function TimetableGrid({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const on = new Set(parseTimetable(value))
-  const toggle = (key: string) => {
-    const next = new Set(on)
-    if (!next.delete(key)) next.add(key)
-    onChange(DAYS.flatMap(d => PERIODS.map(p => `${d}${p}`)).filter(k => next.has(k)).join(','))
+const shortName = (c: SchoolClass) => c.gradeClass.replace(/\s/g, '') // `1 - 5` → `1-5`
+
+// 担当クラスの時間割を1つの表（行＝時限、列＝曜日）で入れる（T46）。
+// クラスを選んでからマスをタップ: 空→入る / 同じクラス→外れる / 別クラス→置き換わる。
+// onSave には変わったクラスの { id, timetable } だけを渡す。
+export function TimetableGrid({ classes, onSave, onCancel }: {
+  classes: SchoolClass[]
+  onSave: (changes: { id: string; timetable: string }[]) => Promise<void>
+  onCancel: () => void
+}) {
+  const [cell, setCell] = useState<Record<string, string>>(() => {
+    const m: Record<string, string> = {}
+    // 1マスには1クラスだけ。元データに重複があれば先のクラスを残す
+    classes.forEach(c => parseTimetable(c.timetable).forEach(k => { m[k] ??= c.id }))
+    return m
+  })
+  const [selected, setSelected] = useState<string | null>(classes[0]?.id ?? null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const tap = (key: string) => {
+    if (!selected) return
+    setCell(prev => {
+      const next = { ...prev }
+      if (next[key] === selected) delete next[key]
+      else next[key] = selected
+      return next
+    })
   }
+
+  const save = async () => {
+    const order = DAYS.flatMap(d => PERIODS.map(p => `${d}${p}`))
+    const changes = classes
+      .map(c => ({ id: c.id, old: c.timetable, timetable: order.filter(k => cell[k] === c.id).join(',') }))
+      .filter(x => x.timetable !== x.old)
+      .map(({ id, timetable }) => ({ id, timetable }))
+    setSaving(true)
+    setError(null)
+    try {
+      await onSave(changes)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setSaving(false)
+    }
+  }
+
+  const byId = new Map(classes.map(c => [c.id, c]))
   return (
-    <table className="basis-full text-sm text-center">
-      <thead>
-        <tr>
-          <th />
-          {PERIODS.map(p => <th key={p} className="font-normal text-gray-500 dark:text-gray-400 w-9">{p}</th>)}
-        </tr>
-      </thead>
-      <tbody>
-        {DAYS.map(d => (
-          <tr key={d}>
-            <th className="font-normal text-gray-500 dark:text-gray-400">{d}</th>
-            {PERIODS.map(p => {
-              const k = `${d}${p}`
-              return (
-                <td key={k} className="p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => toggle(k)}
-                    aria-pressed={on.has(k)}
-                    className={`w-9 h-9 rounded border ${
-                      on.has(k)
-                        ? 'bg-blue-600 border-blue-600 text-white'
-                        : 'border-gray-300 dark:border-gray-600 text-transparent'
-                    }`}
-                  >
-                    ●
-                  </button>
-                </td>
-              )
-            })}
+    <div className="p-4 max-w-lg mx-auto">
+      <h2 className="text-lg font-bold mb-3">時間割を登録</h2>
+
+      {classes.length === 0 ? (
+        <p className="text-gray-500 dark:text-gray-400 mb-4">担当クラスがありません。</p>
+      ) : (
+        <div className="flex flex-wrap gap-2 mb-3">
+          {classes.map(c => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setSelected(c.id)}
+              aria-pressed={selected === c.id}
+              className={`px-3 py-2 rounded border text-base ${
+                selected === c.id
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : 'border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200'
+              }`}
+            >
+              {shortName(c)} {c.subject}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <table className="w-full text-center table-fixed">
+        <thead>
+          <tr>
+            <th className="w-8" />
+            {DAYS.map(d => <th key={d} className="font-medium text-base py-1">{d}</th>)}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {PERIODS.map(p => (
+            <tr key={p}>
+              <th className="font-medium text-base">{p}</th>
+              {DAYS.map(d => {
+                const k = `${d}${p}`
+                const c = byId.get(cell[k])
+                return (
+                  <td key={k} className="p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => tap(k)}
+                      className={`w-full h-12 rounded border text-base font-medium ${
+                        c
+                          ? c.id === selected
+                            ? 'bg-blue-600 border-blue-600 text-white'
+                            : 'bg-blue-100 dark:bg-blue-900 border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-100'
+                          : 'border-gray-300 dark:border-gray-600'
+                      }`}
+                    >
+                      {c ? shortName(c) : ''}
+                    </button>
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {error && <p className="text-red-500 text-sm mt-3">保存に失敗しました: {error}</p>}
+
+      <div className="mt-4 flex gap-3">
+        <button
+          onClick={save}
+          disabled={saving || classes.length === 0}
+          className="bg-blue-600 text-white px-6 py-3 rounded text-base font-medium disabled:opacity-40"
+        >
+          {saving ? '保存中…' : '保存'}
+        </button>
+        <button
+          onClick={onCancel}
+          disabled={saving}
+          className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-6 py-3 rounded text-base disabled:opacity-40"
+        >
+          キャンセル
+        </button>
+      </div>
+
+      <p className="mt-6 text-sm text-gray-500 dark:text-gray-400">
+        残り授業回数は、管理者が司令塔スプレッドシートの『試験』『休業期間』タブに書いた日程から数えます
+      </p>
+    </div>
   )
 }
