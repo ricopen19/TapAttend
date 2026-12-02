@@ -482,23 +482,16 @@ function saveAttendanceEdits(id, edits) {
     const numbers = sheet.getRange(2, 1, lastRow - 1, 1).getValues().map(r => r[0])
     const dateCols = dateColumns_(header)
 
-    const byDate = {}
-    edits.forEach(edit => { (byDate[edit.date] = byDate[edit.date] || []).push(edit) })
-
-    Object.keys(byDate).forEach(date => {
-      const colInfo = dateCols.find(d => d.date === date)
-      if (!colInfo) return
-      const range = sheet.getRange(2, colInfo.col, lastRow - 1, 1)
-      const values = range.getValues()
-      const notes = range.getNotes()
-      byDate[date].forEach(edit => {
-        const rowIdx = numbers.indexOf(edit.number)
-        if (rowIdx === -1) return
-        values[rowIdx][0] = STATUS_TO_SYMBOL[edit.status] || ''
-        notes[rowIdx][0] = edit.note || ''
-      })
-      range.setValues(values)
-      range.setNotes(notes)
+    // ponytail: 列ごとに getValues/getNotes で読んでまとめ書きする形は実測で遅かった
+    // （1.05〜1.56秒 → 2.34〜2.71秒）。書き込みはGASがまとめて送るが、読み込みは毎回通信が
+    // 発生するため、読み込みを足すと遅くなる。1件ずつ setValue/setNote のこの形を保つ。
+    edits.forEach(edit => {
+      const rowIdx = numbers.indexOf(edit.number)
+      const colInfo = dateCols.find(d => d.date === edit.date)
+      if (rowIdx === -1 || !colInfo) return
+      const range = sheet.getRange(rowIdx + 2, colInfo.col)
+      range.setValue(STATUS_TO_SYMBOL[edit.status] || '')
+      range.setNote(edit.note || '')
     })
   })
 }
