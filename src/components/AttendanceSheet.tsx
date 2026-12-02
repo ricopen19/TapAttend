@@ -101,6 +101,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     setBusy(true)
     setStatusTarget(null)
     setNoteTarget(null)
+    if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null }
   }
 
   const flushOrThrow = async () => {
