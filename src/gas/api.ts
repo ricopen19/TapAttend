@@ -47,7 +47,7 @@ export const api = {
     run<SchoolClass>('createClass', gradeClass, subject, teacher),
   renameClass: (id: string, gradeClass: string, subject: string, teacher: string) =>
     run<void>('renameClass', id, gradeClass, subject, teacher),
-  saveTimetable: (id: string, timetable: string) => run<void>('saveTimetable', id, timetable),
+  saveTimetables: (changes: { id: string; timetable: string }[]) => run<void>('saveTimetables', changes),
   getSchedule: () => run<Schedule>('getSchedule'),
   deleteClass: (id: string) => run<void>('deleteClass', id),
   getStudents: (id: string) => run<Student[]>('getStudents', id),
