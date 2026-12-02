@@ -96,13 +96,20 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     flushTimer.current = setTimeout(flushEdits, FLUSH_DELAY_MS)
   }
 
+  // busy 中は入力を受け付けないので、開いている入力欄も閉じる
+  const startBusy = () => {
+    setBusy(true)
+    setStatusTarget(null)
+    setNoteTarget(null)
+  }
+
   const flushOrThrow = async () => {
     if (!(await flushEdits())) throw new Error('未保存の出欠があるため中止しました（編集は保持され、自動で再送されます）')
   }
 
   const addLesson = async () => {
     if (busy) return
-    setBusy(true)
+    startBusy()
     try {
       await flushOrThrow()
       setData(await api.addLesson(classId))
@@ -116,7 +123,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   const deleteLesson = async (date: string) => {
     if (busy) return
     if (!confirm('この授業日を削除しますか？')) return
-    setBusy(true)
+    startBusy()
     try {
       await flushOrThrow()
       setData(await api.deleteLesson(classId, date))
@@ -201,7 +208,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     if (!newDate || newDate === oldDate) { setEditingDate(null); return }
     if (busy || dateSubmitted.current) return
     dateSubmitted.current = true
-    setBusy(true)
+    startBusy()
     try {
       await flushOrThrow()
       setData(await api.updateLessonDate(classId, oldDate, newDate))
