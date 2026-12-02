@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { api } from '../gas/api'
 import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, SchoolClass } from '../types'
 import { RemainingLessons } from './RemainingLessons'
-import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, lessonKey, periodLabel, compareLessons } from '../types'
+import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, LESSON_NOT_FOUND, lessonKey, periodLabel, compareLessons } from '../types'
 import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
 
 interface Props {
@@ -83,7 +83,13 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         await api.saveAttendanceEdits(classId, edits)
         failureAlerted.current = false
         return true
-      } catch {
+      } catch (e) {
+        // 授業日が消えていると再送しても直らない。未保存の編集を捨て、サーバーの状態を読み直す
+        if (e instanceof Error && e.message.includes(LESSON_NOT_FOUND)) {
+          alert('授業日が他の端末で変更・削除されたため、未保存の入力を破棄しました。画面を読み直します。')
+          void load()
+          return true
+        }
         // 送信中に入力された新しい値を、失敗した古い値で上書きしない
         edits.forEach(edit => {
           const key = editKey(edit)
@@ -100,7 +106,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }
     saveChain.current = saveChain.current.then(run)
     return saveChain.current
-  }, [classId])
+  }, [classId, load])
 
   useEffect(() => () => { void flushEdits() }, [flushEdits])
 
@@ -202,7 +208,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     if (!noteTarget || !data || inputBlocked) return
     const { number, lesson } = noteTarget
     const key = lessonKey(lesson)
-    const existingStatus = data.records[key]?.[number]?.status || 'present'
+    const existingStatus = data.records[key]?.[number]?.status ?? null // 未記録のセルに備考だけ書いても、出欠は未記録のまま
     setData(prev => {
       if (!prev) return prev
       const next = { ...prev, records: { ...prev.records } }
@@ -218,7 +224,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     let total = 0, present = 0, absent = 0, late = 0, earlyLeave = 0, official = 0, suspensionMourning = 0
     for (const lesson of data.lessons) {
       const rec = data.records[lessonKey(lesson)]?.[number]
-      if (!rec) continue
+      if (!rec?.status) continue
       if (EXCLUDED_FROM_TOTAL.includes(rec.status)) {
         if (rec.status === 'official') official++
         if (rec.status === 'mourning' || rec.status === 'suspension') suspensionMourning++
@@ -288,7 +294,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       const stats = getStudentStats(s.number)
       const statuses = sortedLessons.map(l => {
         const rec = data.records[lessonKey(l)]?.[s.number]
-        return rec ? STATUS_CONFIG[rec.status].symbol : ''
+        return rec?.status ? STATUS_CONFIG[rec.status].symbol : ''
       })
       // 欠課時数 = 実欠席 + (遅刻+早退)を3回で1回換算した分
       const kaKaJisuu = stats.absent + Math.floor((stats.late + stats.earlyLeave) / 3)
@@ -463,7 +469,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                     {sortedLessons.map(lesson => {
                       const key = lessonKey(lesson)
                       const rec = data.records[key]?.[s.number]
-                      const config = rec ? STATUS_CONFIG[rec.status] : null
+                      const config = rec?.status ? STATUS_CONFIG[rec.status] : null
                       return (
                         <td
                           key={key}

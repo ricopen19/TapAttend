@@ -580,6 +580,7 @@ function readGroupSheet_(sheet, withNotes) {
   return { students, columns, bodyRows: body.length }
 }
 
+// クライアント（src/types の LESSON_NOT_FOUND）がこの文言で再送の要否を見分ける。同じ文字列にしておくこと
 const LESSON_NOT_FOUND = '授業日が見つかりません。画面を開き直してください。'
 
 function findLessonCol_(columns, id, date, period) {
@@ -625,10 +626,11 @@ function getAttendanceData(id) {
   const records = {}
   mine.forEach(c => {
     const cells = {}
-    // 未記録のセルは含めない（クライアントは空白で表し、集計に入れない）
+    // 未記録（空）で備考もないセルは含めない。備考だけあるセルは status が null（クライアントは空白で表し、集計に入れない）
     students.forEach(s => {
       const status = cellStatus_(c.values[s.index])
-      if (status !== null) cells[s.number] = { status, note: c.notes[s.index] || '' }
+      const note = c.notes[s.index] || ''
+      if (status !== null || note !== '') cells[s.number] = { status, note }
     })
     records[lessonKey_(c.date, c.period)] = cells
   })

@@ -39,7 +39,7 @@ export const compareLessons = (a: Lesson, b: Lesson) =>
   a.date === b.date ? (a.period ?? 99) - (b.period ?? 99) : a.date.localeCompare(b.date)
 
 export interface AttendanceCell {
-  status: AttendanceStatus
+  status: AttendanceStatus | null // null＝未記録（備考だけあるセル）
   note: string
 }
 
@@ -53,9 +53,12 @@ export interface AttendanceData {
 
 export interface AttendanceEdit extends Lesson {
   number: number
-  status: AttendanceStatus
+  status: AttendanceStatus | null
   note: string
 }
+
+// 授業日が他の端末で消された・直されたときのサーバーのエラー。Code.gs の LESSON_NOT_FOUND と同じ文字列にする
+export const LESSON_NOT_FOUND = '授業日が見つかりません。画面を開き直してください。'
 
 // ステータスの表示定義
 export const STATUS_CONFIG: Record<AttendanceStatus, { label: string; symbol: string; color: string }> = {
