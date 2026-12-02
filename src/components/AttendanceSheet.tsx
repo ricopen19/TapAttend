@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { api } from '../gas/api'
-import type { AttendanceData, AttendanceEdit, AttendanceStatus } from '../types'
+import type { AttendanceData, AttendanceEdit, AttendanceStatus, SchoolClass } from '../types'
+import { RemainingLessons } from './RemainingLessons'
 import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL } from '../types'
 
 interface Props {
   classId: string
   classNameLabel: string
+  cls: SchoolClass
   isDark: boolean
 }
 
@@ -22,7 +24,7 @@ const SEL_BG: React.CSSProperties = { backgroundImage: 'linear-gradient(rgba(59,
 // 待ち時間をなくす。localStorage等への永続化はしない（他教員・他端末との不整合を避けるため）。
 const attendanceCache = new Map<string, AttendanceData>()
 
-export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
+export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props) {
   const [data, setDataRaw] = useState<AttendanceData | null>(() => attendanceCache.get(classId) ?? null)
   const setData = (value: AttendanceData | null | ((prev: AttendanceData | null) => AttendanceData | null)) => {
     setDataRaw(prev => {
@@ -310,6 +312,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
 
   return (
     <div className={`p-2 ${isLocked ? '' : 'pb-48'}`}>
+      <RemainingLessons timetable={cls.timetable} gradeClass={cls.gradeClass} className="block mb-1" />
       {/* ツールバー */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
         <button

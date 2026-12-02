@@ -3,10 +3,11 @@ import { ClassList } from './components/ClassList'
 import { AttendanceSheet } from './components/AttendanceSheet'
 import { StudentManager } from './components/StudentManager'
 import { useDarkMode } from './hooks/useDarkMode'
+import type { SchoolClass } from './types'
 
 type Screen =
   | { type: 'home' }
-  | { type: 'attendance'; classId: string; className: string }
+  | { type: 'attendance'; classId: string; className: string; cls: SchoolClass }
   | { type: 'students'; classId: string; className: string }
 
 function App() {
@@ -41,8 +42,8 @@ function App() {
       <main>
         {screen.type === 'home' && (
           <ClassList
-            onSelectClass={(id, name) =>
-              setScreen({ type: 'attendance', classId: id, className: name })
+            onSelectClass={c =>
+              setScreen({ type: 'attendance', classId: c.id, className: `${c.gradeClass} ${c.subject}`, cls: c })
             }
             onManageStudents={(id, name) =>
               setScreen({ type: 'students', classId: id, className: name })
@@ -50,7 +51,7 @@ function App() {
           />
         )}
         {screen.type === 'attendance' && (
-          <AttendanceSheet classId={screen.classId} classNameLabel={screen.className} isDark={isDark} />
+          <AttendanceSheet classId={screen.classId} classNameLabel={screen.className} cls={screen.cls} isDark={isDark} />
         )}
         {screen.type === 'students' && (
           <StudentManager classId={screen.classId} />

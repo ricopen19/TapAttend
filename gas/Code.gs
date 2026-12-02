@@ -6,7 +6,8 @@
 // - 司令塔スプレッドシート（ATTENDANCE_SPREADSHEET_ID）: 初回アクセス時に「TapAttend出欠データ」の
 //   名前で自動作成される索引ファイル。作成後にリネームしてよく、本番では「TapAttend設定シート」に
 //   改名済み（コードはIDで開くのでファイル名には依存しない）。ATTENDANCE_FOLDER_NAME のフォルダとは別物。
-//   - 「クラス一覧」タブ: 学年組, 教科名, 組スプレッドシートID, タブ名, 表示順, 作成日時, 担当教員
+//   - 「クラス一覧」タブ: 学年組, 教科名, 組スプレッドシートID, タブ名, 表示順, 作成日時, 担当教員, 時間割（`月1,水3` 形式）
+//   - 「試験」タブ: 名称, 初日, 1年, 2年, 3年（チェックボックス）。「休業期間」タブ: 名称, 開始日, 終了日。管理者が直接書く（T39）
 //   - 「設定」タブ: 学年, スプレッドシートID（名簿マスタの参照先。年度更新時はここを書き換える）
 // - 組ごとの出欠データ（`${年度}_${学年組}_出欠席データ`、ATTENDANCE_FOLDER_NAME フォルダ配下に自動作成）:
 //   その学年組で開講している教科ごとに1タブ。タブ名は 教科名_担当者名（担当者が空なら教科名のみ）。
@@ -23,6 +24,9 @@
 
 const CLASS_LIST_SHEET = 'クラス一覧'
 const SETTINGS_SHEET = '設定'
+const EXAM_SHEET = '試験'
+const CLOSURE_SHEET = '休業期間'
+const HOLIDAY_CALENDAR_ID = 'ja.japanese#holiday@group.v.calendar.google.com'
 const ATTENDANCE_FOLDER_NAME = 'TapAttend出欠データ'
 const CLASS_ID_SEP = ':'
 
@@ -133,7 +137,7 @@ function getAttendanceSs_() {
   props.setProperty('ATTENDANCE_SS_IN_FOLDER', '1')
   const sheet = ss.getSheets()[0]
   sheet.setName(CLASS_LIST_SHEET)
-  sheet.getRange(1, 1, 1, 7).setValues([['学年組', '教科名', '組スプレッドシートID', 'タブ名', '表示順', '作成日時', '担当教員']])
+  sheet.getRange(1, 1, 1, 8).setValues([['学年組', '教科名', '組スプレッドシートID', 'タブ名', '表示順', '作成日時', '担当教員', '時間割']])
   attendanceSs_ = ss
   getSettingsSheet_()
   return ss
@@ -237,7 +241,7 @@ function listClasses() {
   const sheet = ss.getSheetByName(CLASS_LIST_SHEET)
   const lastRow = sheet.getLastRow()
   if (lastRow < 2) return []
-  const values = sheet.getRange(2, 1, lastRow - 1, 7).getValues()
+  const values = sheet.getRange(2, 1, lastRow - 1, 8).getValues()
   // 日付に化けた値を返すと google.script.run が応答しなくなるため、黙って固まらず原因を伝える
   values.forEach((row, i) => {
     if ([row[0], row[1], row[3]].some(v => v instanceof Date)) {
@@ -253,6 +257,7 @@ function listClasses() {
       teacher: row[6] || '',
       sortOrder: row[4],
       createdAt: row[5],
+      timetable: String(row[7] || ''),
     }))
     .sort((a, b) => a.sortOrder - b.sortOrder)
 }
@@ -290,7 +295,7 @@ function createClass(gradeClass, subject, teacher) {
       classSheet.getRange(2, 1, roster.length, 3).setValues(roster.map(s => [s.number, s.name, '']))
     }
 
-    return { id: encodeClassId_(groupSsId, tabName), gradeClass, subject, teacher: teacherName, sortOrder, createdAt }
+    return { id: encodeClassId_(groupSsId, tabName), gradeClass, subject, teacher: teacherName, sortOrder, createdAt, timetable: '' }
   })
 }
 
@@ -318,6 +323,114 @@ function renameClass(id, gradeClass, subject, teacher) {
     row.listSheet.getRange(row.rowIndex, 2).setValue(subject)
     row.listSheet.getRange(row.rowIndex, 7).setValue(String(teacher || '').trim())
   })
+}
+
+// 時間割（T39）: `月1,水3` 形式。曜日は月〜土、時限は1〜7。空文字＝未設定。
+const TIMETABLE_PATTERN = /^([月火水木金土][1-7])(,[月火水木金土][1-7])*$/
+const TIMETABLE_COL = 8
+
+function saveTimetable(id, timetable) {
+  const value = String(timetable || '').trim()
+  if (value && !TIMETABLE_PATTERN.test(value)) throw new Error('時間割の形式が不正です: ' + value)
+  withLock_(() => {
+    const row = findClassRow_(id)
+    if (!row) throw new Error('クラスが見つかりません: ' + id)
+    const header = row.listSheet.getRange(1, TIMETABLE_COL)
+    if (!header.getValue()) header.setValue('時間割') // 時間割列より前に作られた司令塔の自己修復
+    const cell = row.listSheet.getRange(row.rowIndex, TIMETABLE_COL)
+    cell.setNumberFormat('@')
+    cell.setValue(value)
+  })
+}
+
+// 予定（T39）。試験・休業期間・祝日をまとめて返す。日付はすべて yyyy-MM-dd の文字列
+// （Date を返すと google.script.run が応答しなくなる）。クラス一覧とは別呼び出しにして表示を待たせない。
+function getSchedule() {
+  return {
+    exams: readExams_(),
+    closures: readClosures_(),
+    holidays: getHolidays_(),
+  }
+}
+
+function toYmd_(v) {
+  const tz = Session.getScriptTimeZone()
+  if (v instanceof Date) return isNaN(v.getTime()) ? null : Utilities.formatDate(v, tz, 'yyyy-MM-dd')
+  const m = String(v).trim().match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/)
+  if (!m) return null
+  const d = new Date(+m[1], +m[2] - 1, +m[3])
+  if (d.getMonth() !== +m[2] - 1) return null // 2/30 など
+  return Utilities.formatDate(d, tz, 'yyyy-MM-dd')
+}
+
+// 管理者が書くタブ。無ければ見出し付きで作る。日付でない行は読み飛ばしてログに出す（全体は止めない）。
+function readAdminSheet_(name, headers, onCreate, parseRow) {
+  const ss = getAttendanceSs_()
+  let sheet = ss.getSheetByName(name)
+  if (!sheet) {
+    sheet = ss.insertSheet(name)
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers])
+    onCreate(sheet)
+  }
+  const lastRow = sheet.getLastRow()
+  if (lastRow < 2) return []
+  const out = []
+  sheet.getRange(2, 1, lastRow - 1, headers.length).getValues().forEach((row, i) => {
+    if (row.every(v => v === '' || v === false)) return
+    const parsed = parseRow(row)
+    if (parsed) out.push(parsed)
+    else console.warn(`「${name}」タブの ${i + 2} 行目を読み飛ばしました（日付が不正）: ${JSON.stringify(row)}`)
+  })
+  return out
+}
+
+function readExams_() {
+  return readAdminSheet_(EXAM_SHEET, ['名称', '初日', '1年', '2年', '3年'],
+    sheet => {
+      sheet.getRange(2, 3, 100, 3).insertCheckboxes()
+      sheet.getRange(2, 2, 100, 1).setNumberFormat('yyyy-mm-dd')
+    },
+    row => {
+      const start = toYmd_(row[1])
+      if (!start) return null
+      return { name: String(row[0]), start, grades: [1, 2, 3].filter(g => row[1 + g] === true) }
+    })
+}
+
+function readClosures_() {
+  return readAdminSheet_(CLOSURE_SHEET, ['名称', '開始日', '終了日'],
+    sheet => sheet.getRange(2, 2, 100, 2).setNumberFormat('yyyy-mm-dd'),
+    row => {
+      const start = toYmd_(row[1])
+      const end = toYmd_(row[2])
+      if (!start || !end || end < start) return null
+      return { name: String(row[0]), start, end }
+    })
+}
+
+// 「日本の祝日」カレンダーには節分などの祝日でない行事も入る。見分けはここ1か所に集める。
+// 説明欄の1行目が、祝日は「祝日」、節分・七夕・銀行休業日などは「祭日」（2026-12 に実カレンダーで確認）。
+// 祭日の2行目には「[日本の祝日] に移動」という案内文があるので、部分一致では見分けられない。
+function isPublicHoliday_(event) {
+  return String(event.getDescription() || '').split('\n')[0].trim() === '祝日'
+}
+
+// 今日から約13か月先までの祝日。カレンダーを毎回読まないよう数時間キャッシュする（CacheService は最大6時間）。
+function getHolidays_() {
+  const tz = Session.getScriptTimeZone()
+  const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd')
+  const cache = CacheService.getScriptCache()
+  const key = 'holidays:' + today
+  const hit = cache.get(key)
+  if (hit) return JSON.parse(hit)
+
+  const calendar = CalendarApp.getCalendarById(HOLIDAY_CALENDAR_ID) || CalendarApp.subscribeToCalendar(HOLIDAY_CALENDAR_ID)
+  const from = new Date()
+  const to = new Date(from.getTime() + 400 * 86400000)
+  const holidays = calendar.getEvents(from, to).filter(isPublicHoliday_)
+    .map(e => Utilities.formatDate(e.getAllDayStartDate(), tz, 'yyyy-MM-dd'))
+  cache.put(key, JSON.stringify(holidays), 6 * 60 * 60)
+  return holidays
 }
 
 function deleteClass(id) {
