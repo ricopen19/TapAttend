@@ -56,3 +56,28 @@ function seedSchedule() {
   closure.getRange(2, 1, 1, 3).setValues([['冬休み', new Date(2026, 11, 26), new Date(2027, 0, 7)]])
   console.log(ss.getSpreadsheetTimeZone())
 }
+
+// T41a の移行検証用: 旧形式（教科タブ、D列以降=日付）のクラスに授業日の列を足す。移行前に1回だけ実行する。
+// 出欠は番号と日付から決まる記号、備考は一部のセルにだけ付ける（照合で値と備考の両方を確かめるため）。
+function seedLegacyLessons() {
+  const dates = ['2026-11-02', '2026-11-04', '2026-11-06', '2026-11-07', '2026-11-11', '2026-11-13', '2026-11-16', '2026-11-18']
+  const symbols = ['○', '○', '○', '／', '遅', '○', '早', '公', '○', '忌']
+  listClasses().forEach(c => {
+    const { groupSsId, tabName } = decodeClassId_(c.id)
+    const sheet = openGroupSs_(groupSsId).getSheetByName(tabName)
+    if (!sheet) return
+    const lastRow = sheet.getLastRow()
+    if (lastRow < 2) return
+    const start = sheet.getLastColumn() + 1
+    const header = sheet.getRange(1, start, 1, dates.length)
+    header.setNumberFormat('@').setValues([dates])
+    const values = []
+    const notes = []
+    for (let r = 0; r < lastRow - 1; r++) {
+      values.push(dates.map((d, i) => symbols[(r * 3 + i * 7) % symbols.length]))
+      notes.push(dates.map((d, i) => ((r + i) % 11 === 0 ? `備考 ${tabName} ${d} ${r + 1}` : '')))
+    }
+    sheet.getRange(2, start, lastRow - 1, dates.length).setValues(values).setNotes(notes)
+    console.log(`${tabName}: ${dates.length}列を追加（${start}列目から）。時間割 ${c.timetable}`)
+  })
+}
