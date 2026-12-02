@@ -55,6 +55,11 @@ function symbolToStatus_(symbol) {
   return SYMBOL_TO_STATUS[symbol] || 'present'
 }
 
+// 空のセルは未記録（null）。記号があれば状態にする（知らない記号は出席）
+function cellStatus_(symbol) {
+  return symbol === '' ? null : symbolToStatus_(symbol)
+}
+
 // --- 純粋関数（GAS の API を呼ばない。scripts/groupSheet.check.mjs が Code.gs を読んで検査する） ---
 
 // 授業日のキー。クライアントの lessonKey（src/types）と同じ形にする。period は数値か null（時限未設定）
@@ -311,13 +316,17 @@ function createClass(gradeClass, subject, teacher) {
     }
 
     const { ss: groupSs, id: groupSsId, isNew } = getOrCreateGroupSpreadsheet_(gradeClass)
-    if (!isNew) getGroupSheet_(groupSsId) // 移行前の学年組なら、クラス一覧に行を書く前に止める
     // クラス ID は 組スプレッドシートID:タブ名。T41a 以降タブは作らず、名前としてだけ使い、rename でも変わらない。
     const tabName = sanitizeSheetName_(teacherName ? `${subject}_${teacherName}` : subject)
     const id = encodeClassId_(groupSsId, tabName)
     if (classes.some(c => c.id === id)) {
       throw new Error(`${gradeClass} に「${tabName}」のクラスが既に存在します。`)
     }
+
+    // 出席簿タブと名簿を先に用意する（移行前の学年組ならここで止まり、失敗してもクラス一覧に行だけ残らない）。
+    // 学年組の最初のクラスなら出席簿タブを作る（クラスごとのタブは作らない）。
+    const sheet = isNew ? initAttendanceSheet_(groupSs.getSheets()[0]) : getGroupSheet_(groupSsId)
+    mergeRoster_(sheet, roster)
 
     const listSheet = getAttendanceSs_().getSheetByName(CLASS_LIST_SHEET)
     const createdAt = new Date().toISOString()
@@ -326,10 +335,6 @@ function createClass(gradeClass, subject, teacher) {
     const newRow = listSheet.getRange(listSheet.getLastRow() + 1, 1, 1, 7)
     newRow.setNumberFormats([['@', '@', '@', '@', 'General', '@', '@']])
     newRow.setValues([[gradeClass, subject, groupSsId, tabName, sortOrder, createdAt, teacherName]])
-
-    // 学年組の最初のクラスなら出席簿タブを作る（クラスごとのタブは作らない）
-    const sheet = isNew ? initAttendanceSheet_(groupSs.getSheets()[0]) : getGroupSheet_(groupSsId)
-    mergeRoster_(sheet, roster)
 
     return { id, gradeClass, subject, teacher: teacherName, sortOrder, createdAt, timetable: '' }
   })
@@ -575,6 +580,8 @@ function readGroupSheet_(sheet, withNotes) {
   return { students, columns, bodyRows: body.length }
 }
 
+const LESSON_NOT_FOUND = '授業日が見つかりません。画面を開き直してください。'
+
 function findLessonCol_(columns, id, date, period) {
   const p = period === null || period === undefined || period === '' ? null : Number(period)
   return columns.find(c => c.classId === id && c.date === date && c.period === p)
@@ -618,7 +625,11 @@ function getAttendanceData(id) {
   const records = {}
   mine.forEach(c => {
     const cells = {}
-    students.forEach(s => { cells[s.number] = { status: symbolToStatus_(c.values[s.index]), note: c.notes[s.index] || '' } })
+    // 未記録のセルは含めない（クライアントは空白で表し、集計に入れない）
+    students.forEach(s => {
+      const status = cellStatus_(c.values[s.index])
+      if (status !== null) cells[s.number] = { status, note: c.notes[s.index] || '' }
+    })
     records[lessonKey_(c.date, c.period)] = cells
   })
   return {
@@ -672,7 +683,7 @@ function updateLesson(id, oldDate, oldPeriod, newDate, newPeriod) {
     const sheet = getClassSheet_(id)
     const { columns } = readGroupSheet_(sheet, false)
     const col = findLessonCol_(columns, id, oldDate, oldPeriod)
-    if (!col) return
+    if (!col) throw new Error(LESSON_NOT_FOUND)
     const dup = findLessonCol_(columns, id, newDate, p)
     if (dup && dup.col !== col.col) throw new Error(`その日付・時限の授業日は既に存在します: ${newDate} ${p}限`)
     sheet.getRange(1, col.col, 2, 1).setNumberFormat('@').setValues([[newDate], [String(p)]])
@@ -687,11 +698,14 @@ function saveAttendanceEdits(id, edits) {
     const { students, columns } = readGroupSheet_(sheet, false)
     const rowByNumber = new Map(students.map(s => [s.number, s.index]))
 
+    // 1件でも列が無ければ、何も書かずに止める（他の教員が授業日を消した・直した場合）
+    const targets = edits.map(edit => ({ edit, col: findLessonCol_(columns, id, edit.date, edit.period) }))
+    if (targets.some(t => !t.col)) throw new Error(LESSON_NOT_FOUND)
+
     // 列ごとに読んでまとめ書きする形も試したが、実行時間の揺れ（同じコードで1〜3秒）に埋もれて差を確認できなかったため、単純なこの形にしている。
-    edits.forEach(edit => {
+    targets.forEach(({ edit, col }) => {
       const index = rowByNumber.get(edit.number)
-      const col = findLessonCol_(columns, id, edit.date, edit.period)
-      if (index === undefined || !col) return
+      if (index === undefined) return
       const range = sheet.getRange(HEADER_ROWS + 1 + index, col.col)
       range.setValue(STATUS_TO_SYMBOL[edit.status] || '')
       range.setNote(edit.note || '')
@@ -835,9 +849,11 @@ function migrateGroup_(ss, groupSsId, classes, plan) {
     })
   })
   sheet.getRange(1, 1, HEADER_ROWS, nCols).setNumberFormat('@') // 「1-1」や日付が勝手に変換されないように
-  sheet.getRange(HEADER_ROWS + 1, 2, plan.students.length, 1).setNumberFormat('@')
   sheet.getRange(1, 1, nRows, nCols).setValues(grid)
-  if (plan.students.length > 0) sheet.getRange(HEADER_ROWS + 1, 1, plan.students.length, nCols).setNotes(noteGrid)
+  if (plan.students.length > 0) {
+    sheet.getRange(HEADER_ROWS + 1, 2, plan.students.length, 1).setNumberFormat('@')
+    sheet.getRange(HEADER_ROWS + 1, 1, plan.students.length, nCols).setNotes(noteGrid)
+  }
   sheet.setFrozenRows(HEADER_ROWS)
   sheet.setFrozenColumns(FIRST_LESSON_COL - 1)
   SpreadsheetApp.flush()

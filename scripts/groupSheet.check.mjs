@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 
 const src = fs.readFileSync(new URL('../gas/Code.gs', import.meta.url), 'utf8')
-const { assignPeriod_, inheritedAbsentRows_, lessonKey_ } = vm.runInNewContext(
-  src + '\n;({ assignPeriod_, inheritedAbsentRows_, lessonKey_ })',
+const { assignPeriod_, inheritedAbsentRows_, lessonKey_, cellStatus_ } = vm.runInNewContext(
+  src + '\n;({ assignPeriod_, inheritedAbsentRows_, lessonKey_, cellStatus_ })',
 )
 
 const eq = (actual, expected, label) => {
@@ -43,6 +43,11 @@ eq(inheritedAbsentRows_([col(D, 1, ['遅', '公', A, '忌'])], D, 2), [2], '欠�
 eq(inheritedAbsentRows_([col(D, 1, [A, P, P, P]), col(D, 1, [P, P, A, P])], D, 2), [0, 2], '同じ時限の複数列')
 // 前の時限のうち最も遅い時限だけを見る（1限の欠席は、2限があれば見ない）
 eq(inheritedAbsentRows_([col(D, 1, [A, P, P, P]), col(D, 2, [P, A, P, P])], D, 4), [1], '最も遅い時限')
+
+// --- 空のセルは未記録（出席にしない） ---
+eq(cellStatus_(''), null, '空のセルは未記録')
+eq(cellStatus_('○'), 'present', '○ は出席')
+eq(cellStatus_('／'), 'absent', '／ は欠席')
 
 eq(lessonKey_('2026-12-07', 2), '2026-12-07#2', 'キー')
 eq(lessonKey_('2026-12-07', null), '2026-12-07#', 'キー（時限未設定）')

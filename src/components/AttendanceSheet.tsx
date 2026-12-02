@@ -3,7 +3,7 @@ import { api } from '../gas/api'
 import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, SchoolClass } from '../types'
 import { RemainingLessons } from './RemainingLessons'
 import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, lessonKey, periodLabel, compareLessons } from '../types'
-import { parseTimetable } from '../utils/remainingLessons'
+import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
 
 interface Props {
   classId: string
@@ -128,15 +128,13 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
 
   // 今日の曜日の時間割のコマが1つならその時限で作り、0個・2個以上なら時限を選ぶ画面を出す
   const todayYmd = () => new Date().toLocaleDateString('sv-SE')
-  const todayPeriods = () => {
-    const day = '日月火水木金土'[new Date().getDay()]
-    return parseTimetable(cls.timetable).filter(slot => slot[0] === day).map(slot => Number(slot[1]))
-  }
+  const todayDay = () => '日月火水木金土'[new Date().getDay()]
   const onAddLesson = () => {
-    if (busy) return
-    const periods = todayPeriods()
-    if (periods.length === 1) void addLesson(periods[0])
-    else setPickingPeriod(true)
+    if (busy || !data) return
+    const existing = data.lessons.filter(l => l.date === todayYmd()).map(l => l.period)
+    const period = autoPeriod(cls.timetable, todayDay(), existing)
+    if (period === null) setPickingPeriod(true)
+    else void addLesson(period)
   }
 
   const addLesson = async (period: number) => {
@@ -539,7 +537,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                     key={p}
                     disabled={exists}
                     onClick={() => addLesson(p)}
-                    className={`py-3 rounded text-lg font-medium disabled:opacity-30 ${todayPeriods().includes(p) ? 'bg-blue-600 text-white' : 'border border-gray-300 dark:border-gray-600 dark:text-gray-200'}`}
+                    className={`py-3 rounded text-lg font-medium disabled:opacity-30 ${periodsOn(cls.timetable, todayDay()).includes(p) ? 'bg-blue-600 text-white' : 'border border-gray-300 dark:border-gray-600 dark:text-gray-200'}`}
                   >
                     {p}限
                   </button>

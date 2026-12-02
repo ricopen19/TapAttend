@@ -52,7 +52,11 @@ export const api = {
   deleteClass: (id: string) => run<void>('deleteClass', id),
   getStudents: (id: string) => run<Student[]>('getStudents', id),
   syncRoster: (id: string) => run<Student[]>('syncRoster', id),
-  getAttendanceData: (id: string) => run<AttendanceData>('getAttendanceData', id),
+  // google.script.run は null のプロパティを落とすことがあり、時限未設定が undefined で届く（「undefined限」になる）。ここで null に戻す
+  getAttendanceData: async (id: string) => {
+    const data = await run<AttendanceData>('getAttendanceData', id)
+    return { ...data, lessons: data.lessons.map(l => ({ ...l, period: l.period ?? null })) }
+  },
   // 戻り値の absent は引き継ぎで欠席から始まる出席番号
   addLesson: (id: string, period: number) => run<Lesson & { absent: number[] }>('addLesson', id, period),
   deleteLesson: (id: string, lesson: Lesson) => run<void>('deleteLesson', id, lesson.date, lesson.period),

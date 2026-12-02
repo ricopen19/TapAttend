@@ -43,6 +43,7 @@ export interface AttendanceCell {
   note: string
 }
 
+// records に無いセルは未記録（空白で表し、集計に入れない）
 export interface AttendanceData {
   classId: string
   students: Student[]
