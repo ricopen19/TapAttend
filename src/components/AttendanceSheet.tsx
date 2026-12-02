@@ -11,6 +11,8 @@ interface Props {
 
 const FLUSH_DELAY_MS = 800
 const RETRY_DELAY_MS = 3000
+// 選択中の行・列に重ねる色（セル本来の背景色の上に半透明で載せる）
+const SEL_BG: React.CSSProperties = { backgroundImage: 'linear-gradient(rgba(59,130,246,0.22), rgba(59,130,246,0.22))' }
 
 // ponytail: タブを開いている間だけのメモリキャッシュ（リロードで消える）。
 // 前回表示を即座に出しつつ裏で再取得するSWR的な動きにして、クラスを開き直すたびの
@@ -32,12 +34,10 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   const [editingDate, setEditingDate] = useState<string | null>(null)
   const [isLocked, setIsLocked] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [statusTarget, setStatusTarget] = useState<{
-    number: number
-    date: string
-    x: number
-    y: number
-  } | null>(null)
+  // 入力バー用の選択。列は「列のキー」1つで持つ（今は日付文字列。T41 で変わってもキーの中身に依存しない）
+  const [selCol, setSelCol] = useState<string | null>(null)
+  const [selRow, setSelRow] = useState<number | null>(null)
+  useEffect(() => { setSelCol(null); setSelRow(null) }, [classId])
 
   // ponytail: タップのたびに同期通信すると点呼が遅くなるため、ローカルへ即時反映しつつ
   // 編集をため込んでデバウンスでまとめて送信する。number+date をキーに最新値だけ残す。
@@ -102,7 +102,8 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   // busy 中は入力を受け付けないので、開いている入力欄も閉じる
   const startBusy = () => {
     setBusy(true)
-    setStatusTarget(null)
+    setSelCol(null)
+    setSelRow(null)
     setNoteTarget(null)
     if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null }
   }
@@ -159,7 +160,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
       return next
     })
     queueEdit({ number, date, status, note: existingNote })
-    setStatusTarget(null)
+    setSelRow(null)
   }
 
   const openNote = (number: number, date: string) => {
@@ -277,27 +278,18 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     }, 500)
   }
 
-  const handlePointerUp = (number: number, date: string, e: React.PointerEvent<HTMLTableCellElement>) => {
+  const selectCol = (date: string) => { if (!isLocked && !inputBlocked) setSelCol(date) }
+  const selectRow = (number: number) => { if (!isLocked && !inputBlocked) setSelRow(number) }
+
+  const handlePointerUp = (number: number, date: string) => {
     const wasShortPress = longPressTimer.current !== null
     if (longPressTimer.current) {
       clearTimeout(longPressTimer.current)
       longPressTimer.current = null
     }
-    if (isLocked || inputBlocked) return
-    if (wasShortPress) {
-      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-      const POPUP_HEIGHT = 110
-      const yBelow = rect.bottom + 4
-      const y = yBelow + POPUP_HEIGHT > window.innerHeight
-        ? Math.max(4, rect.top - POPUP_HEIGHT - 4)
-        : yBelow
-      setStatusTarget({
-        number,
-        date,
-        x: Math.min(rect.left, window.innerWidth - 220),
-        y,
-      })
-    }
+    if (isLocked || inputBlocked || !wasShortPress) return
+    setSelCol(date)
+    setSelRow(number)
   }
 
   if (loadError) {
@@ -314,7 +306,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   if (!data) return <div className="p-4 text-gray-400 text-center">読み込み中...</div>
 
   return (
-    <div className="p-2">
+    <div className={`p-2 ${isLocked ? '' : 'pb-48'}`}>
       {/* ツールバー */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
         <button
@@ -328,7 +320,10 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
           CSV出力
         </button>
         <button
-          onClick={() => setIsLocked(!isLocked)}
+          onClick={() => {
+            if (!isLocked) { setSelCol(null); setSelRow(null) }
+            setIsLocked(!isLocked)
+          }}
           className={`px-3 py-1.5 rounded text-sm font-medium border transition-colors ${
             isLocked
               ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300 border-amber-300 dark:border-amber-600'
@@ -360,7 +355,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
                   const weekday = formatWeekday(date)
                   const isWeekend = weekday === '土' || weekday === '日'
                   return (
-                    <th key={date} className="border-b border-r border-gray-400 dark:border-gray-700 px-1 py-1 text-center min-w-[44px]">
+                    <th key={date} className="border-b border-r border-gray-400 dark:border-gray-700 px-1 py-1 text-center min-w-[44px]" style={selCol === date ? SEL_BG : undefined}>
                       {editingDate === date ? (
                         <input
                           type="date"
@@ -374,8 +369,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
                       ) : (
                         <div
                           className={`text-xs ${isLocked ? '' : 'cursor-pointer'}`}
-                          onClick={() => { if (!isLocked) { dateSubmitted.current = false; setEditingDate(date) } }}
-                          title={isLocked ? undefined : 'クリックで日付修正'}
+                          onClick={() => selectCol(date)}
                         >
                           <div>{formatDate(date)}</div>
                           <div className={isWeekend ? 'text-red-500' : 'text-gray-500 dark:text-gray-400'}>
@@ -383,13 +377,22 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
                           </div>
                         </div>
                       )}
-                      {!isLocked && (
-                        <button
-                          onClick={() => deleteLesson(date)}
-                          className="text-[10px] text-red-400 hover:text-red-600"
-                        >
-                          ×
-                        </button>
+                      {!isLocked && editingDate !== date && (
+                        <div className="flex justify-center gap-2">
+                          <button
+                            onClick={() => { dateSubmitted.current = false; setEditingDate(date) }}
+                            className="text-xs text-gray-500 dark:text-gray-400 px-1"
+                            title="日付を修正"
+                          >
+                            ✎
+                          </button>
+                          <button
+                            onClick={() => deleteLesson(date)}
+                            className="text-[10px] text-red-400 hover:text-red-600 px-1"
+                          >
+                            ×
+                          </button>
+                        </div>
                       )}
                     </th>
                   )
@@ -421,10 +424,10 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
                   : {}
                 return (
                   <tr key={s.number} className="hover:bg-gray-50 dark:hover:bg-gray-700/50">
-                    <td className={`sticky left-0 bg-white dark:bg-gray-800 z-10 border-b border-r ${zoneABorder} px-2 py-1 text-gray-400 text-center`} style={zoneASep}>
+                    <td className={`sticky left-0 bg-white dark:bg-gray-800 z-10 border-b border-r ${zoneABorder} px-2 py-1 text-gray-400 text-center`} style={{ ...zoneASep, ...(selRow === s.number ? SEL_BG : null) }} onClick={() => selectRow(s.number)}>
                       {s.number}
                     </td>
-                    <td className={`sticky left-10 bg-white dark:bg-gray-800 z-10 border-b border-r ${zoneABorder} px-2 py-1 whitespace-nowrap`} style={zoneASep}>
+                    <td className={`sticky left-10 bg-white dark:bg-gray-800 z-10 border-b border-r ${zoneABorder} px-2 py-1 whitespace-nowrap`} style={{ ...zoneASep, ...(selRow === s.number ? SEL_BG : null) }} onClick={() => selectRow(s.number)}>
                       {s.name || <span className="text-gray-300 dark:text-gray-600 italic">未入力</span>}
                     </td>
                     {sortedDates.map(date => {
@@ -433,10 +436,10 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
                       return (
                         <td
                           key={date}
-                          className={`border-b border-r ${zoneBBorder} text-center select-none ${isLocked ? '' : 'cursor-pointer'} ${config?.color || ''} ${rec?.note ? 'ring-1 ring-inset ring-blue-400' : ''}`}
-                          style={{ minWidth: 44, minHeight: 36, ...zoneBSep }}
+                          className={`border-b border-r ${zoneBBorder} text-center select-none ${isLocked ? '' : 'cursor-pointer'} ${config?.color || ''} ${selCol === date && selRow === s.number ? 'ring-4 ring-inset ring-blue-600' : rec?.note ? 'ring-1 ring-inset ring-blue-400' : ''}`}
+                          style={{ minWidth: 44, minHeight: 36, ...zoneBSep, ...(selCol === date || selRow === s.number ? SEL_BG : null) }}
                           onPointerDown={() => handlePointerDown(s.number, date)}
-                          onPointerUp={e => handlePointerUp(s.number, date, e)}
+                          onPointerUp={() => handlePointerUp(s.number, date)}
                           onPointerCancel={() => { if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null } }}
                         >
                           <span className="text-base font-medium">{config?.symbol || ''}</span>
@@ -466,28 +469,28 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
         </div>
       )}
 
-      {/* ステータス選択ポップアップ */}
-      {statusTarget && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setStatusTarget(null)} />
-          <div
-            className="fixed z-50 bg-white dark:bg-gray-800 shadow-xl rounded-lg border border-gray-200 dark:border-gray-600 p-2"
-            style={{ top: statusTarget.y, left: statusTarget.x }}
-          >
-            <div className="grid grid-cols-4 gap-1">
-              {STATUS_CYCLE.map(status => (
-                <button
-                  key={status}
-                  onClick={() => setStatus(statusTarget.date, statusTarget.number, status)}
-                  className={`flex flex-col items-center px-2 py-1.5 rounded text-xs font-medium hover:opacity-80 ${STATUS_CONFIG[status].color}`}
-                >
-                  <span className="text-base leading-tight">{STATUS_CONFIG[status].symbol}</span>
-                  <span className="leading-tight">{STATUS_CONFIG[status].label}</span>
-                </button>
-              ))}
-            </div>
+      {/* 入力バー */}
+      {!isLocked && (
+        <div className="fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-gray-800 border-t-2 border-blue-500 shadow-2xl p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="text-xl font-bold mb-2 text-center dark:text-gray-100">
+            {selCol && selRow !== null
+              ? `${formatDate(selCol)}（${formatWeekday(selCol)}） ${selRow}番 ${data.students.find(s => s.number === selRow)?.name ?? ''}`
+              : '生徒と授業日を選んでください'}
           </div>
-        </>
+          <div className="grid grid-cols-7 gap-2">
+            {STATUS_CYCLE.map(status => (
+              <button
+                key={status}
+                disabled={!selCol || selRow === null || inputBlocked}
+                onClick={() => selCol && selRow !== null && setStatus(selCol, selRow, status)}
+                className={`flex flex-col items-center justify-center min-h-[64px] rounded-lg font-medium disabled:opacity-30 active:opacity-70 ${STATUS_CONFIG[status].color}`}
+              >
+                <span className="text-2xl leading-tight">{STATUS_CONFIG[status].symbol}</span>
+                <span className="text-sm leading-tight">{STATUS_CONFIG[status].label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       {/* 備考入力モーダル */}
