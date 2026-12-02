@@ -3,6 +3,21 @@ import type { SchoolClass } from '../types'
 import { DAYS, PERIODS, parseTimetable } from '../utils/remainingLessons'
 
 const shortName = (c: SchoolClass) => c.gradeClass.replace(/\s/g, '') // `1 - 5` → `1-5`
+const fullName = (c: SchoolClass) => `${shortName(c)} ${c.subject}`
+
+// 1マスには1クラスだけ。元データで重なっていたら先のクラスを残し、重なりは文で返す（黙って消さない）
+function initialCells(classes: SchoolClass[]) {
+  const cell: Record<string, string> = {}
+  const all: Record<string, SchoolClass[]> = {}
+  classes.forEach(c => parseTimetable(c.timetable).forEach(k => {
+    cell[k] ??= c.id
+    ;(all[k] ??= []).push(c)
+  }))
+  const overlaps = Object.keys(all)
+    .filter(k => all[k].length > 1)
+    .map(k => `${all[k].map(fullName).join(' と ')} が ${k} に重なっています。保存すると ${fullName(all[k][0])} だけが残ります`)
+  return { cell, overlaps }
+}
 
 // 担当クラスの時間割を1つの表（行＝時限、列＝曜日）で入れる（T46）。
 // クラスを選んでからマスをタップ: 空→入る / 同じクラス→外れる / 別クラス→置き換わる。
@@ -12,12 +27,9 @@ export function TimetableGrid({ classes, onSave, onCancel }: {
   onSave: (changes: { id: string; timetable: string }[]) => Promise<void>
   onCancel: () => void
 }) {
-  const [cell, setCell] = useState<Record<string, string>>(() => {
-    const m: Record<string, string> = {}
-    // 1マスには1クラスだけ。元データに重複があれば先のクラスを残す
-    classes.forEach(c => parseTimetable(c.timetable).forEach(k => { m[k] ??= c.id }))
-    return m
-  })
+  const [init] = useState(() => initialCells(classes))
+  const [cell, setCell] = useState(init.cell)
+  const overlaps = init.overlaps
   const [selected, setSelected] = useState<string | null>(classes[0]?.id ?? null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -69,10 +81,16 @@ export function TimetableGrid({ classes, onSave, onCancel }: {
                   : 'border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200'
               }`}
             >
-              {shortName(c)} {c.subject}
+              {fullName(c)}
             </button>
           ))}
         </div>
+      )}
+
+      {overlaps.length > 0 && (
+        <ul className="mb-3 text-sm text-amber-700 dark:text-amber-400 list-disc pl-5">
+          {overlaps.map(o => <li key={o}>{o}</li>)}
+        </ul>
       )}
 
       <table className="w-full text-center table-fixed">
@@ -94,7 +112,7 @@ export function TimetableGrid({ classes, onSave, onCancel }: {
                     <button
                       type="button"
                       onClick={() => tap(k)}
-                      className={`w-full h-12 rounded border text-base font-medium ${
+                      className={`w-full h-14 rounded border text-base font-medium ${
                         c
                           ? c.id === selected
                             ? 'bg-blue-600 border-blue-600 text-white'
@@ -102,7 +120,12 @@ export function TimetableGrid({ classes, onSave, onCancel }: {
                           : 'border-gray-300 dark:border-gray-600'
                       }`}
                     >
-                      {c ? shortName(c) : ''}
+                      {c && (
+                        <>
+                          <span className="block leading-tight">{shortName(c)}</span>
+                          <span className="block text-xs font-normal leading-tight truncate px-0.5">{c.subject}</span>
+                        </>
+                      )}
                     </button>
                   </td>
                 )
