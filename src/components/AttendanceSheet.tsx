@@ -96,6 +96,9 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     flushTimer.current = setTimeout(flushEdits, FLUSH_DELAY_MS)
   }
 
+  // 授業日の操作中・日付の編集中は出欠セルの入力を受け付けない
+  const inputBlocked = busy || editingDate !== null
+
   // busy 中は入力を受け付けないので、開いている入力欄も閉じる
   const startBusy = () => {
     setBusy(true)
@@ -136,7 +139,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   }
 
   const setStatus = (date: string, number: number, status: AttendanceStatus) => {
-    if (!data || busy) return
+    if (!data || inputBlocked) return
     const existingNote = data.records[date]?.[number]?.note || ''
     setData(prev => {
       if (!prev) return prev
@@ -149,13 +152,13 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   }
 
   const openNote = (number: number, date: string) => {
-    if (busy) return
+    if (inputBlocked) return
     setNoteText(data?.records[date]?.[number]?.note || '')
     setNoteTarget({ number, date })
   }
 
   const saveNote = () => {
-    if (!noteTarget || !data || busy) return
+    if (!noteTarget || !data || inputBlocked) return
     const { number, date } = noteTarget
     const existingStatus = data.records[date]?.[number]?.status || 'present'
     setData(prev => {
@@ -251,7 +254,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const handlePointerDown = (number: number, date: string) => {
-    if (isLocked || busy) return
+    if (isLocked || inputBlocked) return
     longPressTimer.current = setTimeout(() => {
       openNote(number, date)
       longPressTimer.current = null
@@ -264,7 +267,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
       clearTimeout(longPressTimer.current)
       longPressTimer.current = null
     }
-    if (isLocked || busy) return
+    if (isLocked || inputBlocked) return
     if (wasShortPress) {
       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
       const POPUP_HEIGHT = 110
@@ -346,6 +349,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
                         <input
                           type="date"
                           defaultValue={date}
+                          onChange={e => { if (e.target.value) updateLessonDate(date, e.target.value) }}
                           onBlur={e => updateLessonDate(date, e.target.value)}
                           onKeyDown={e => { if (e.key === 'Enter') updateLessonDate(date, (e.target as HTMLInputElement).value) }}
                           className="text-xs w-28 border border-gray-300 dark:border-gray-600 dark:bg-gray-600 dark:text-gray-100 rounded px-1"
