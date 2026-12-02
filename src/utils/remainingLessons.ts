@@ -48,14 +48,15 @@ export function remainingLessons(
     const ymd = new Date(t).toISOString().slice(0, 10)
     const dow = new Date(t).getUTCDay() // 日=0
     if (dow === 0 || periodsByDay[dow - 1].length === 0) continue
-    const holiday = holidays.get(ymd)
-    if (holiday !== undefined) {
-      skipped.push({ reason: 'holiday', start: ymd, end: ymd, name: holiday })
-      continue
-    }
+    // 休業期間が先。期間の中の祝日は休業期間の行だけにする
     const closure = schedule.closures.find(c => c.start <= ymd && ymd <= c.end)
     if (closure) {
       skippedClosures.add(closure)
+      continue
+    }
+    const holiday = holidays.get(ymd)
+    if (holiday !== undefined) {
+      skipped.push({ reason: 'holiday', start: ymd, end: ymd, name: holiday })
       continue
     }
     for (const period of periodsByDay[dow - 1]) lessons.push({ date: ymd, period })

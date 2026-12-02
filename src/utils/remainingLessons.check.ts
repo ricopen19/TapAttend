@@ -75,4 +75,13 @@ const ok = (r: ReturnType<typeof remainingLessons>) => {
   eq(r.skipped, [], '時間割に無い曜日・日曜の祝日は出さない')
   eq(r.count, 6, '回数は変わらない')
 }
+{
+  const r = ok(remainingLessons(T, 1, today, {
+    ...base,
+    closures: [{ name: '冬休み', start: '2026-12-13', end: '2026-12-17' }],
+    holidays: [{ date: '2026-12-14', name: '振替' }],
+  }))
+  eq(r.skipped.map(formatSkipped), ['12/13（日）〜12/17（木）冬休み'], '休業期間の中の祝日は祝日として出ない')
+  eq(r.count, 2, '回数は変わらない')
+}
 console.log('remainingLessons: OK')
