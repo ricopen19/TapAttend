@@ -10,6 +10,7 @@ interface Props {
 }
 
 const FLUSH_DELAY_MS = 800
+const RETRY_DELAY_MS = 3000
 
 // ponytail: タブを開いている間だけのメモリキャッシュ（リロードで消える）。
 // 前回表示を即座に出しつつ裏で再取得するSWR的な動きにして、クラスを開き直すたびの
@@ -54,17 +55,40 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
 
   useEffect(() => { load() }, [load])
 
-  const flushEdits = useCallback(() => {
-    if (pendingEdits.current.size === 0) return
-    const edits = Array.from(pendingEdits.current.values())
-    pendingEdits.current.clear()
-    api.saveAttendanceEdits(classId, edits).catch(() => {
-      edits.forEach(edit => pendingEdits.current.set(`${edit.number}-${edit.date}`, edit))
-      alert('出欠の保存に失敗しました。もう一度お試しください。')
-    })
+  // google.script.run は呼び出し順を保証しないため、保存は前の保存の完了を待って直列に送る。
+  // 授業日の操作は flushEdits の完了（全件サーバ到達 = true）を待ってから送る。
+  const saveChain = useRef<Promise<boolean>>(Promise.resolve(true))
+  const failureAlerted = useRef(false)
+
+  const flushEdits = useCallback(function flush(): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      if (pendingEdits.current.size === 0) return true
+      const edits = Array.from(pendingEdits.current.values())
+      pendingEdits.current.clear()
+      try {
+        await api.saveAttendanceEdits(classId, edits)
+        failureAlerted.current = false
+        return true
+      } catch {
+        // 送信中に入力された新しい値を、失敗した古い値で上書きしない
+        edits.forEach(edit => {
+          const key = `${edit.number}-${edit.date}`
+          if (!pendingEdits.current.has(key)) pendingEdits.current.set(key, edit)
+        })
+        if (flushTimer.current) clearTimeout(flushTimer.current)
+        flushTimer.current = setTimeout(flush, RETRY_DELAY_MS)
+        if (!failureAlerted.current) {
+          failureAlerted.current = true
+          alert('出欠の保存に失敗しました。自動で再送します。')
+        }
+        return false
+      }
+    }
+    saveChain.current = saveChain.current.then(run)
+    return saveChain.current
   }, [classId])
 
-  useEffect(() => () => flushEdits(), [flushEdits])
+  useEffect(() => () => { void flushEdits() }, [flushEdits])
 
   const queueEdit = (edit: AttendanceEdit) => {
     pendingEdits.current.set(`${edit.number}-${edit.date}`, edit)
@@ -72,11 +96,15 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     flushTimer.current = setTimeout(flushEdits, FLUSH_DELAY_MS)
   }
 
+  const flushOrThrow = async () => {
+    if (!(await flushEdits())) throw new Error('未保存の出欠があるため中止しました（編集は保持され、自動で再送されます）')
+  }
+
   const addLesson = async () => {
     if (busy) return
     setBusy(true)
-    flushEdits()
     try {
+      await flushOrThrow()
       setData(await api.addLesson(classId))
     } catch (e) {
       alert('授業日の追加に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
@@ -89,8 +117,8 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     if (busy) return
     if (!confirm('この授業日を削除しますか？')) return
     setBusy(true)
-    flushEdits()
     try {
+      await flushOrThrow()
       setData(await api.deleteLesson(classId, date))
     } catch (e) {
       alert('授業日の削除に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
@@ -100,7 +128,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   }
 
   const setStatus = (date: string, number: number, status: AttendanceStatus) => {
-    if (!data) return
+    if (!data || busy) return
     const existingNote = data.records[date]?.[number]?.note || ''
     setData(prev => {
       if (!prev) return prev
@@ -113,6 +141,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   }
 
   const openNote = (number: number, date: string) => {
+    if (busy) return
     setNoteText(data?.records[date]?.[number]?.note || '')
     setNoteTarget({ number, date })
   }
@@ -173,8 +202,8 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     if (busy || dateSubmitted.current) return
     dateSubmitted.current = true
     setBusy(true)
-    flushEdits()
     try {
+      await flushOrThrow()
       setData(await api.updateLessonDate(classId, oldDate, newDate))
     } catch (e) {
       alert('日付の変更に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
@@ -214,7 +243,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const handlePointerDown = (number: number, date: string) => {
-    if (isLocked) return
+    if (isLocked || busy) return
     longPressTimer.current = setTimeout(() => {
       openNote(number, date)
       longPressTimer.current = null
@@ -222,7 +251,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   }
 
   const handlePointerUp = (number: number, date: string, e: React.PointerEvent<HTMLTableCellElement>) => {
-    if (isLocked) return
+    if (isLocked || busy) return
     if (longPressTimer.current) {
       clearTimeout(longPressTimer.current)
       longPressTimer.current = null
