@@ -437,43 +437,44 @@ function getAttendanceData(id) {
   }
 }
 
+// 戻り値は変わった分だけ（クライアントが画面のデータを手元で更新する）。
+// 他教員の同時操作は操作後に読み直さないため反映されない（画面を開き直せば正しくなる）。
+// 追加した（または既にあった）今日の日付を返す
 function addLesson(id) {
   return withLock_(() => {
     const { sheet, header, lastCol } = getClassSheetAndHeader_(id)
     const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd')
-    if (dateColumns_(header).some(d => d.date === today)) return getAttendanceData(id)
+    if (dateColumns_(header).some(d => d.date === today)) return today
     const newCol = lastCol + 1
     sheet.getRange(1, newCol).setNumberFormat('@').setValue(today)
     const lastRow = sheet.getLastRow()
     if (lastRow > 1) {
       sheet.getRange(2, newCol, lastRow - 1, 1).setValue(STATUS_TO_SYMBOL.present)
     }
-    return getAttendanceData(id)
+    return today
   })
 }
 
 function deleteLesson(id, date) {
-  return withLock_(() => {
+  withLock_(() => {
     const { sheet, header } = getClassSheetAndHeader_(id)
     const col = dateColumns_(header).find(d => d.date === date)
     if (col) sheet.deleteColumn(col.col)
-    return getAttendanceData(id)
   })
 }
 
 function updateLessonDate(id, oldDate, newDate) {
-  return withLock_(() => {
+  withLock_(() => {
     const { sheet, header } = getClassSheetAndHeader_(id)
     if (dateColumns_(header).some(d => d.date === newDate)) throw new Error('その日付の授業日は既に存在します: ' + newDate)
     const col = dateColumns_(header).find(d => d.date === oldDate)
     if (col) sheet.getRange(1, col.col).setNumberFormat('@').setValue(newDate)
-    return getAttendanceData(id)
   })
 }
 
 // edits: [{ number, date, status, note }]
 // 戻り値なし: クライアントは楽観的更新済みで、保存後のフル再取得は使っていない。
-// 末尾の getAttendanceData（全セル getValues + getNotes）を省くとホットパスの最大コストが消える。
+// 編集のある列ごとに値とメモをまとめて読み、メモリ上で書き換えて1回ずつ書き戻す。
 function saveAttendanceEdits(id, edits) {
   withLock_(() => {
     const { sheet, header } = getClassSheetAndHeader_(id)
@@ -482,13 +483,23 @@ function saveAttendanceEdits(id, edits) {
     const numbers = sheet.getRange(2, 1, lastRow - 1, 1).getValues().map(r => r[0])
     const dateCols = dateColumns_(header)
 
-    edits.forEach(edit => {
-      const rowIdx = numbers.indexOf(edit.number)
-      const colInfo = dateCols.find(d => d.date === edit.date)
-      if (rowIdx === -1 || !colInfo) return
-      const range = sheet.getRange(rowIdx + 2, colInfo.col)
-      range.setValue(STATUS_TO_SYMBOL[edit.status] || '')
-      range.setNote(edit.note || '')
+    const byDate = {}
+    edits.forEach(edit => { (byDate[edit.date] = byDate[edit.date] || []).push(edit) })
+
+    Object.keys(byDate).forEach(date => {
+      const colInfo = dateCols.find(d => d.date === date)
+      if (!colInfo) return
+      const range = sheet.getRange(2, colInfo.col, lastRow - 1, 1)
+      const values = range.getValues()
+      const notes = range.getNotes()
+      byDate[date].forEach(edit => {
+        const rowIdx = numbers.indexOf(edit.number)
+        if (rowIdx === -1) return
+        values[rowIdx][0] = STATUS_TO_SYMBOL[edit.status] || ''
+        notes[rowIdx][0] = edit.note || ''
+      })
+      range.setValues(values)
+      range.setNotes(notes)
     })
   })
 }

@@ -116,7 +116,12 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     startBusy()
     try {
       await flushOrThrow()
-      setData(await api.addLesson(classId))
+      const today = await api.addLesson(classId)
+      setData(prev => {
+        if (!prev || prev.dates.includes(today)) return prev
+        const column = Object.fromEntries(prev.students.map(s => [s.number, { status: 'present' as AttendanceStatus, note: '' }]))
+        return { ...prev, dates: [...prev.dates, today], records: { ...prev.records, [today]: column } }
+      })
     } catch (e) {
       alert('授業日の追加に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
@@ -130,7 +135,13 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     startBusy()
     try {
       await flushOrThrow()
-      setData(await api.deleteLesson(classId, date))
+      await api.deleteLesson(classId, date)
+      setData(prev => {
+        if (!prev) return prev
+        const records = { ...prev.records }
+        delete records[date]
+        return { ...prev, dates: prev.dates.filter(d => d !== date), records }
+      })
     } catch (e) {
       alert('授業日の削除に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
@@ -215,7 +226,12 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
     startBusy()
     try {
       await flushOrThrow()
-      setData(await api.updateLessonDate(classId, oldDate, newDate))
+      await api.updateLessonDate(classId, oldDate, newDate)
+      setData(prev => {
+        if (!prev) return prev
+        const { [oldDate]: moved, ...records } = prev.records
+        return { ...prev, dates: prev.dates.map(d => d === oldDate ? newDate : d), records: { ...records, [newDate]: moved } }
+      })
     } catch (e) {
       alert('日付の変更に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
