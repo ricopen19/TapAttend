@@ -20,8 +20,23 @@ export interface SchoolClass {
 export interface Student {
   number: number // 出席番号（名簿マスタ由来、キー）
   name: string
-  memo: string
 }
+
+// 授業日 = 日付＋時限。period が null は「時限未設定」（学年組出席簿への移行でしか生まれない）
+export interface Lesson {
+  date: string // yyyy-MM-dd
+  period: number | null
+}
+
+// records / 編集のキー。Code.gs の lessonKey_ と同じ形にする
+export const lessonKey = (l: Lesson) => `${l.date}#${l.period ?? ''}`
+
+// 「12/2（水）3限」「12/2（水）時限？」の日付部分以外
+export const periodLabel = (period: number | null) => (period === null ? '時限？' : `${period}限`)
+
+// 日付 → 時限の順（時限未設定は同じ日の最後）
+export const compareLessons = (a: Lesson, b: Lesson) =>
+  a.date === b.date ? (a.period ?? 99) - (b.period ?? 99) : a.date.localeCompare(b.date)
 
 export interface AttendanceCell {
   status: AttendanceStatus
@@ -31,13 +46,12 @@ export interface AttendanceCell {
 export interface AttendanceData {
   classId: string
   students: Student[]
-  dates: string[]
-  records: Record<string, Record<number, AttendanceCell>> // date -> 出席番号 -> cell
+  lessons: Lesson[]
+  records: Record<string, Record<number, AttendanceCell>> // lessonKey -> 出席番号 -> cell
 }
 
-export interface AttendanceEdit {
+export interface AttendanceEdit extends Lesson {
   number: number
-  date: string
   status: AttendanceStatus
   note: string
 }
