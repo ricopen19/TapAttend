@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { api } from '../gas/api'
-import type { AttendanceData, AttendanceEdit, AttendanceStatus, SchoolClass } from '../types'
+import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, SchoolClass } from '../types'
 import { RemainingLessons } from './RemainingLessons'
-import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL } from '../types'
+import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, LESSON_NOT_FOUND, lessonKey, periodLabel, compareLessons } from '../types'
+import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
 
 interface Props {
   classId: string
@@ -15,6 +16,7 @@ const FLUSH_DELAY_MS = 800
 const RETRY_DELAY_MS = 3000
 // border-collapse の td では box-shadow（ring）が描かれないため outline で枠を付ける
 const SEL_CELL: React.CSSProperties = { outline: '4px solid #2563eb', outlineOffset: -4 }
+const PERIODS = [1, 2, 3, 4, 5, 6, 7]
 const NOTE_CELL: React.CSSProperties = { outline: '1px solid #60a5fa', outlineOffset: -1 }
 // 選択中の行・列に重ねる色（列見出しと行の番号・氏名のみ。出欠セルには重ねない）
 const SEL_BG: React.CSSProperties = { backgroundImage: 'linear-gradient(rgba(59,130,246,0.22), rgba(59,130,246,0.22))' }
@@ -23,6 +25,8 @@ const SEL_BG: React.CSSProperties = { backgroundImage: 'linear-gradient(rgba(59,
 // 前回表示を即座に出しつつ裏で再取得するSWR的な動きにして、クラスを開き直すたびの
 // 待ち時間をなくす。localStorage等への永続化はしない（他教員・他端末との不整合を避けるため）。
 const attendanceCache = new Map<string, AttendanceData>()
+
+const editKey = (e: AttendanceEdit) => `${e.number}-${lessonKey(e)}`
 
 export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props) {
   const [data, setDataRaw] = useState<AttendanceData | null>(() => attendanceCache.get(classId) ?? null)
@@ -34,18 +38,23 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     })
   }
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [noteTarget, setNoteTarget] = useState<{ number: number; date: string } | null>(null)
+  const [noteTarget, setNoteTarget] = useState<{ number: number; lesson: Lesson } | null>(null)
   const [noteText, setNoteText] = useState('')
-  const [editingDate, setEditingDate] = useState<string | null>(null)
+  // ✎ で日付・時限を直している授業日と、入力欄の値
+  const [editingLesson, setEditingLesson] = useState<Lesson | null>(null)
+  const [editDate, setEditDate] = useState('')
+  const [editPeriod, setEditPeriod] = useState<number | null>(null)
+  // 「授業日を追加」で今日の時限が決まらないときの選択画面
+  const [pickingPeriod, setPickingPeriod] = useState(false)
   const [isLocked, setIsLocked] = useState(true)
   const [busy, setBusy] = useState(false)
-  // 入力バー用の選択。列は「列のキー」1つで持つ（今は日付文字列。T41 で変わってもキーの中身に依存しない）
+  // 入力バー用の選択。列は lessonKey（日付＋時限）1つで持つ
   const [selCol, setSelCol] = useState<string | null>(null)
   const [selRow, setSelRow] = useState<number | null>(null)
   useEffect(() => { setSelCol(null); setSelRow(null) }, [classId])
 
   // ponytail: タップのたびに同期通信すると点呼が遅くなるため、ローカルへ即時反映しつつ
-  // 編集をため込んでデバウンスでまとめて送信する。number+date をキーに最新値だけ残す。
+  // 編集をため込んでデバウンスでまとめて送信する。number+授業日（日付＋時限）をキーに最新値だけ残す。
   const pendingEdits = useRef<Map<string, AttendanceEdit>>(new Map())
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -74,10 +83,16 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         await api.saveAttendanceEdits(classId, edits)
         failureAlerted.current = false
         return true
-      } catch {
+      } catch (e) {
+        // 授業日が消えていると再送しても直らない。未保存の編集を捨て、サーバーの状態を読み直す
+        if (e instanceof Error && e.message.includes(LESSON_NOT_FOUND)) {
+          alert('授業日が他の端末で変更・削除されたため、未保存の入力を破棄しました。画面を読み直します。')
+          void load()
+          return true
+        }
         // 送信中に入力された新しい値を、失敗した古い値で上書きしない
         edits.forEach(edit => {
-          const key = `${edit.number}-${edit.date}`
+          const key = editKey(edit)
           if (!pendingEdits.current.has(key)) pendingEdits.current.set(key, edit)
         })
         if (flushTimer.current) clearTimeout(flushTimer.current)
@@ -91,18 +106,18 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }
     saveChain.current = saveChain.current.then(run)
     return saveChain.current
-  }, [classId])
+  }, [classId, load])
 
   useEffect(() => () => { void flushEdits() }, [flushEdits])
 
   const queueEdit = (edit: AttendanceEdit) => {
-    pendingEdits.current.set(`${edit.number}-${edit.date}`, edit)
+    pendingEdits.current.set(editKey(edit), edit)
     if (flushTimer.current) clearTimeout(flushTimer.current)
     flushTimer.current = setTimeout(flushEdits, FLUSH_DELAY_MS)
   }
 
   // 授業日の操作中・日付の編集中は出欠セルの入力を受け付けない
-  const inputBlocked = busy || editingDate !== null
+  const inputBlocked = busy || editingLesson !== null || pickingPeriod
 
   // busy 中は入力を受け付けないので、開いている入力欄も閉じる
   const startBusy = () => {
@@ -117,16 +132,30 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     if (!(await flushEdits())) throw new Error('未保存の出欠があるため中止しました（編集は保持され、自動で再送されます）')
   }
 
-  const addLesson = async () => {
+  // 今日の曜日の時間割のコマが1つならその時限で作り、0個・2個以上なら時限を選ぶ画面を出す
+  const todayYmd = () => new Date().toLocaleDateString('sv-SE')
+  const todayDay = () => '日月火水木金土'[new Date().getDay()]
+  const onAddLesson = () => {
+    if (busy || !data) return
+    const existing = data.lessons.filter(l => l.date === todayYmd()).map(l => l.period)
+    const period = autoPeriod(cls.timetable, todayDay(), existing)
+    if (period === null) setPickingPeriod(true)
+    else void addLesson(period)
+  }
+
+  const addLesson = async (period: number) => {
     if (busy) return
+    setPickingPeriod(false)
     startBusy()
     try {
       await flushOrThrow()
-      const today = await api.addLesson(classId)
+      const added = await api.addLesson(classId, period)
       setData(prev => {
-        if (!prev || prev.dates.includes(today)) return prev
-        const column = Object.fromEntries(prev.students.map(s => [s.number, { status: 'present' as AttendanceStatus, note: '' }]))
-        return { ...prev, dates: [...prev.dates, today], records: { ...prev.records, [today]: column } }
+        if (!prev || prev.lessons.some(l => lessonKey(l) === lessonKey(added))) return prev
+        const absent = new Set(added.absent)
+        const column = Object.fromEntries(prev.students.map(s => [s.number, { status: (absent.has(s.number) ? 'absent' : 'present') as AttendanceStatus, note: '' }]))
+        const lesson = { date: added.date, period: added.period }
+        return { ...prev, lessons: [...prev.lessons, lesson], records: { ...prev.records, [lessonKey(lesson)]: column } }
       })
     } catch (e) {
       alert('授業日の追加に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
@@ -135,18 +164,18 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }
   }
 
-  const deleteLesson = async (date: string) => {
+  const deleteLesson = async (lesson: Lesson) => {
     if (busy) return
     if (!confirm('この授業日を削除しますか？')) return
     startBusy()
     try {
       await flushOrThrow()
-      await api.deleteLesson(classId, date)
+      await api.deleteLesson(classId, lesson)
       setData(prev => {
         if (!prev) return prev
         const records = { ...prev.records }
-        delete records[date]
-        return { ...prev, dates: prev.dates.filter(d => d !== date), records }
+        delete records[lessonKey(lesson)]
+        return { ...prev, lessons: prev.lessons.filter(l => lessonKey(l) !== lessonKey(lesson)), records }
       })
     } catch (e) {
       alert('授業日の削除に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
@@ -155,45 +184,47 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }
   }
 
-  const setStatus = (date: string, number: number, status: AttendanceStatus) => {
+  const setStatus = (lesson: Lesson, number: number, status: AttendanceStatus) => {
     if (!data || inputBlocked) return
-    const existingNote = data.records[date]?.[number]?.note || ''
+    const key = lessonKey(lesson)
+    const existingNote = data.records[key]?.[number]?.note || ''
     setData(prev => {
       if (!prev) return prev
       const next = { ...prev, records: { ...prev.records } }
-      next.records[date] = { ...next.records[date], [number]: { status, note: existingNote } }
+      next.records[key] = { ...next.records[key], [number]: { status, note: existingNote } }
       return next
     })
-    queueEdit({ number, date, status, note: existingNote })
+    queueEdit({ number, ...lesson, status, note: existingNote })
     setSelRow(null)
   }
 
-  const openNote = (number: number, date: string) => {
+  const openNote = (number: number, lesson: Lesson) => {
     if (inputBlocked) return
-    setNoteText(data?.records[date]?.[number]?.note || '')
-    setNoteTarget({ number, date })
+    setNoteText(data?.records[lessonKey(lesson)]?.[number]?.note || '')
+    setNoteTarget({ number, lesson })
   }
 
   const saveNote = () => {
     if (!noteTarget || !data || inputBlocked) return
-    const { number, date } = noteTarget
-    const existingStatus = data.records[date]?.[number]?.status || 'present'
+    const { number, lesson } = noteTarget
+    const key = lessonKey(lesson)
+    const existingStatus = data.records[key]?.[number]?.status ?? null // 未記録のセルに備考だけ書いても、出欠は未記録のまま
     setData(prev => {
       if (!prev) return prev
       const next = { ...prev, records: { ...prev.records } }
-      next.records[date] = { ...next.records[date], [number]: { status: existingStatus, note: noteText } }
+      next.records[key] = { ...next.records[key], [number]: { status: existingStatus, note: noteText } }
       return next
     })
-    queueEdit({ number, date, status: existingStatus, note: noteText })
+    queueEdit({ number, ...lesson, status: existingStatus, note: noteText })
     setNoteTarget(null)
   }
 
   const getStudentStats = (number: number) => {
     if (!data) return { total: 0, present: 0, absent: 0, late: 0, earlyLeave: 0, official: 0, suspensionMourning: 0, rate: 0 }
     let total = 0, present = 0, absent = 0, late = 0, earlyLeave = 0, official = 0, suspensionMourning = 0
-    for (const date of data.dates) {
-      const rec = data.records[date]?.[number]
-      if (!rec) continue
+    for (const lesson of data.lessons) {
+      const rec = data.records[lessonKey(lesson)]?.[number]
+      if (!rec?.status) continue
       if (EXCLUDED_FROM_TOTAL.includes(rec.status)) {
         if (rec.status === 'official') official++
         if (rec.status === 'mourning' || rec.status === 'suspension') suspensionMourning++
@@ -221,42 +252,49 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     return WEEKDAYS[d.getDay()]
   }
 
-  // input[type=date] の onBlur と Enter が両方発火するため、確定を1回に絞るガード。
-  // エディタを開くたび false に戻す。
-  const dateSubmitted = useRef(false)
+  const startEditLesson = (lesson: Lesson) => {
+    setEditDate(lesson.date)
+    setEditPeriod(lesson.period)
+    setEditingLesson(lesson)
+  }
 
-  const updateLessonDate = async (oldDate: string, newDate: string) => {
-    if (!newDate || newDate === oldDate) { setEditingDate(null); return }
-    if (busy || dateSubmitted.current) return
-    dateSubmitted.current = true
+  const updateLesson = async () => {
+    if (!editingLesson || busy) return
+    const from = editingLesson
+    if (!editDate || editPeriod === null) return
+    const to: Lesson = { date: editDate, period: editPeriod }
+    if (lessonKey(to) === lessonKey(from)) { setEditingLesson(null); return }
     startBusy()
     try {
       await flushOrThrow()
-      await api.updateLessonDate(classId, oldDate, newDate)
+      await api.updateLesson(classId, from, to)
       setData(prev => {
         if (!prev) return prev
-        const { [oldDate]: moved, ...records } = prev.records
-        return { ...prev, dates: prev.dates.map(d => d === oldDate ? newDate : d), records: { ...records, [newDate]: moved } }
+        const { [lessonKey(from)]: moved, ...records } = prev.records
+        return { ...prev, lessons: prev.lessons.map(l => lessonKey(l) === lessonKey(from) ? to : l), records: { ...records, [lessonKey(to)]: moved } }
       })
+      setEditingLesson(null)
     } catch (e) {
-      alert('日付の変更に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
+      alert('授業日の変更に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
       setBusy(false)
-      setEditingDate(null)
     }
   }
 
-  const sortedDates = data ? [...data.dates].sort((a, b) => a.localeCompare(b)) : []
+  const selLesson = data?.lessons.find(l => lessonKey(l) === selCol) ?? null
+  const sortedLessons = data ? [...data.lessons].sort(compareLessons) : []
+  // 「12/2（水）3限」「12/2（水）時限？」
+  const lessonLabel = (l: Lesson) => `${formatDate(l.date)}（${formatWeekday(l.date)}）${periodLabel(l.period)}`
 
   const exportCsv = () => {
     if (!data) return
     const BOM = '﻿'
-    const header = ['出席番号', '氏名', ...sortedDates.map(formatDate), '出席', '欠課時数', '遅刻', '早退', '公欠', '出停忌引時数', '出席率']
+    const header = ['出席番号', '氏名', ...sortedLessons.map(lessonLabel), '出席', '欠課時数', '遅刻', '早退', '公欠', '出停忌引時数', '出席率']
     const rows = data.students.map(s => {
       const stats = getStudentStats(s.number)
-      const statuses = sortedDates.map(date => {
-        const rec = data.records[date]?.[s.number]
-        return rec ? STATUS_CONFIG[rec.status].symbol : ''
+      const statuses = sortedLessons.map(l => {
+        const rec = data.records[lessonKey(l)]?.[s.number]
+        return rec?.status ? STATUS_CONFIG[rec.status].symbol : ''
       })
       // 欠課時数 = 実欠席 + (遅刻+早退)を3回で1回換算した分
       const kaKaJisuu = stats.absent + Math.floor((stats.late + stats.earlyLeave) / 3)
@@ -275,25 +313,25 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
 
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const handlePointerDown = (number: number, date: string) => {
+  const handlePointerDown = (number: number, lesson: Lesson) => {
     if (isLocked || inputBlocked) return
     longPressTimer.current = setTimeout(() => {
-      openNote(number, date)
+      openNote(number, lesson)
       longPressTimer.current = null
     }, 500)
   }
 
-  const selectCol = (date: string) => { if (!isLocked && !inputBlocked) setSelCol(date) }
+  const selectCol = (key: string) => { if (!isLocked && !inputBlocked) setSelCol(key) }
   const selectRow = (number: number) => { if (!isLocked && !inputBlocked) setSelRow(number) }
 
-  const handlePointerUp = (number: number, date: string) => {
+  const handlePointerUp = (number: number, key: string) => {
     const wasShortPress = longPressTimer.current !== null
     if (longPressTimer.current) {
       clearTimeout(longPressTimer.current)
       longPressTimer.current = null
     }
     if (isLocked || inputBlocked || !wasShortPress) return
-    setSelCol(date)
+    setSelCol(key)
     setSelRow(number)
   }
 
@@ -316,7 +354,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       {/* ツールバー */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
         <button
-          onClick={addLesson}
+          onClick={onAddLesson}
           disabled={isLocked || busy}
           className="bg-blue-600 text-white px-3 py-1.5 rounded text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed"
         >
@@ -357,43 +395,35 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                 <th className="sticky left-10 bg-gray-50 dark:bg-gray-700 z-10 border-b border-r border-gray-500 dark:border-gray-500 px-2 py-2 text-left min-w-[80px]">
                   氏名
                 </th>
-                {sortedDates.map(date => {
-                  const weekday = formatWeekday(date)
+                {sortedLessons.map(lesson => {
+                  const key = lessonKey(lesson)
+                  const weekday = formatWeekday(lesson.date)
                   const isWeekend = weekday === '土' || weekday === '日'
                   return (
-                    <th key={date} className="border-b border-r border-gray-400 dark:border-gray-700 px-1 py-1 text-center min-w-[44px]" style={selCol === date ? SEL_BG : undefined}>
-                      {editingDate === date ? (
-                        <input
-                          type="date"
-                          defaultValue={date}
-                          onChange={e => { if (e.target.value) updateLessonDate(date, e.target.value) }}
-                          onBlur={e => updateLessonDate(date, e.target.value)}
-                          onKeyDown={e => { if (e.key === 'Enter') updateLessonDate(date, (e.target as HTMLInputElement).value) }}
-                          className="text-xs w-28 border border-gray-300 dark:border-gray-600 dark:bg-gray-600 dark:text-gray-100 rounded px-1"
-                          autoFocus
-                        />
-                      ) : (
-                        <div
-                          className={`text-xs ${isLocked ? '' : 'cursor-pointer'}`}
-                          onClick={() => selectCol(date)}
-                        >
-                          <div>{formatDate(date)}</div>
-                          <div className={isWeekend ? 'text-red-500' : 'text-gray-500 dark:text-gray-400'}>
-                            {weekday}
-                          </div>
+                    <th key={key} className="border-b border-r border-gray-400 dark:border-gray-700 px-1 py-1 text-center min-w-[44px]" style={selCol === key ? SEL_BG : undefined}>
+                      <div
+                        className={`text-xs ${isLocked ? '' : 'cursor-pointer'}`}
+                        onClick={() => selectCol(key)}
+                      >
+                        <div>{formatDate(lesson.date)}</div>
+                        <div className={isWeekend ? 'text-red-500' : 'text-gray-500 dark:text-gray-400'}>
+                          {weekday}
                         </div>
-                      )}
-                      {!isLocked && editingDate !== date && (
+                        <div className={lesson.period === null ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400'}>
+                          {periodLabel(lesson.period)}
+                        </div>
+                      </div>
+                      {!isLocked && (
                         <div className="flex justify-center gap-2">
                           <button
-                            onClick={() => { dateSubmitted.current = false; setEditingDate(date) }}
+                            onClick={() => startEditLesson(lesson)}
                             className="text-xs text-gray-500 dark:text-gray-400 px-1"
-                            title="日付を修正"
+                            title="日付・時限を修正"
                           >
                             ✎
                           </button>
                           <button
-                            onClick={() => deleteLesson(date)}
+                            onClick={() => deleteLesson(lesson)}
                             className="text-[10px] text-red-400 hover:text-red-600 px-1"
                           >
                             ×
@@ -436,16 +466,17 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                     <td className={`sticky left-10 bg-white dark:bg-gray-800 z-10 border-b border-r ${zoneABorder} px-2 py-1 whitespace-nowrap`} style={{ ...zoneASep, ...(selRow === s.number ? SEL_BG : null) }} onClick={() => selectRow(s.number)}>
                       {s.name || <span className="text-gray-300 dark:text-gray-600 italic">未入力</span>}
                     </td>
-                    {sortedDates.map(date => {
-                      const rec = data.records[date]?.[s.number]
-                      const config = rec ? STATUS_CONFIG[rec.status] : null
+                    {sortedLessons.map(lesson => {
+                      const key = lessonKey(lesson)
+                      const rec = data.records[key]?.[s.number]
+                      const config = rec?.status ? STATUS_CONFIG[rec.status] : null
                       return (
                         <td
-                          key={date}
+                          key={key}
                           className={`border-b border-r ${zoneBBorder} text-center select-none ${isLocked ? '' : 'cursor-pointer'} ${config?.color || ''} `}
-                          style={{ minWidth: 44, minHeight: 36, ...zoneBSep, ...(selCol === date && selRow === s.number ? SEL_CELL : rec?.note ? NOTE_CELL : null) }}
-                          onPointerDown={() => handlePointerDown(s.number, date)}
-                          onPointerUp={() => handlePointerUp(s.number, date)}
+                          style={{ minWidth: 44, minHeight: 36, ...zoneBSep, ...(selCol === key && selRow === s.number ? SEL_CELL : rec?.note ? NOTE_CELL : null) }}
+                          onPointerDown={() => handlePointerDown(s.number, lesson)}
+                          onPointerUp={() => handlePointerUp(s.number, key)}
                           onPointerCancel={() => { if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null } }}
                         >
                           <span className="text-base font-medium">{config?.symbol || ''}</span>
@@ -479,22 +510,79 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       {!isLocked && (
         <div className="fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-gray-800 border-t-2 border-blue-500 shadow-2xl p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div className="text-xl font-bold mb-2 text-center dark:text-gray-100">
-            {selCol && selRow !== null
-              ? `${formatDate(selCol)}（${formatWeekday(selCol)}） ${selRow}番 ${data.students.find(s => s.number === selRow)?.name ?? ''}`
+            {selLesson && selRow !== null
+              ? `${lessonLabel(selLesson)} ${selRow}番 ${data.students.find(s => s.number === selRow)?.name ?? ''}`
               : '生徒と授業日を選んでください'}
           </div>
           <div className="grid grid-cols-7 gap-2">
             {STATUS_CYCLE.map(status => (
               <button
                 key={status}
-                disabled={!selCol || selRow === null || inputBlocked}
-                onClick={() => selCol && selRow !== null && setStatus(selCol, selRow, status)}
+                disabled={!selLesson || selRow === null || inputBlocked}
+                onClick={() => selLesson && selRow !== null && setStatus(selLesson, selRow, status)}
                 className={`flex flex-col items-center justify-center min-h-[64px] rounded-lg font-medium disabled:opacity-30 active:opacity-70 ${STATUS_CONFIG[status].color}`}
               >
                 <span className="text-2xl leading-tight">{STATUS_CONFIG[status].symbol}</span>
                 <span className="text-sm leading-tight">{STATUS_CONFIG[status].label}</span>
               </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* 時限の選択（今日の時間割から決まらないとき） */}
+      {pickingPeriod && (
+        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setPickingPeriod(false)}>
+          <div className="bg-white dark:bg-gray-800 rounded-lg p-4 w-80 shadow-lg" onClick={e => e.stopPropagation()}>
+            <h3 className="font-bold mb-2 dark:text-gray-100">何限の授業日を作りますか？</h3>
+            <div className="grid grid-cols-4 gap-2">
+              {PERIODS.map(p => {
+                const exists = data.lessons.some(l => l.date === todayYmd() && l.period === p)
+                return (
+                  <button
+                    key={p}
+                    disabled={exists}
+                    onClick={() => addLesson(p)}
+                    className={`py-3 rounded text-lg font-medium disabled:opacity-30 ${periodsOn(cls.timetable, todayDay()).includes(p) ? 'bg-blue-600 text-white' : 'border border-gray-300 dark:border-gray-600 dark:text-gray-200'}`}
+                  >
+                    {p}限
+                  </button>
+                )
+              })}
+            </div>
+            <div className="flex justify-end mt-3">
+              <button onClick={() => setPickingPeriod(false)} className="text-gray-500 dark:text-gray-400 text-sm px-3 py-1">取消</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 授業日の日付・時限の修正 */}
+      {editingLesson && (
+        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => !busy && setEditingLesson(null)}>
+          <div className="bg-white dark:bg-gray-800 rounded-lg p-4 w-80 shadow-lg" onClick={e => e.stopPropagation()}>
+            <h3 className="font-bold mb-2 dark:text-gray-100">授業日を修正</h3>
+            <div className="flex gap-2 items-center">
+              <input
+                type="date"
+                value={editDate}
+                onChange={e => setEditDate(e.target.value)}
+                className="border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1 text-sm"
+              />
+              <select
+                value={editPeriod ?? ''}
+                onChange={e => setEditPeriod(e.target.value === '' ? null : Number(e.target.value))}
+                className="border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1 text-sm"
+              >
+                {editingLesson.period === null && <option value="">時限？</option>}
+                {PERIODS.map(p => <option key={p} value={p}>{p}限</option>)}
+              </select>
+            </div>
+            {editPeriod === null && <p className="text-xs text-amber-600 mt-1">時限を選んでください</p>}
+            <div className="flex justify-end gap-2 mt-3">
+              <button onClick={() => setEditingLesson(null)} disabled={busy} className="text-gray-500 dark:text-gray-400 text-sm px-3 py-1">取消</button>
+              <button onClick={updateLesson} disabled={busy || !editDate || editPeriod === null} className="bg-blue-600 text-white text-sm px-3 py-1 rounded disabled:opacity-40">保存</button>
+            </div>
           </div>
         </div>
       )}

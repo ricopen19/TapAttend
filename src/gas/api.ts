@@ -1,5 +1,5 @@
 import type { Schedule } from '../utils/remainingLessons'
-import type { AttendanceData, AttendanceEdit, SchoolClass, Student } from '../types'
+import type { AttendanceData, AttendanceEdit, Lesson, SchoolClass, Student } from '../types'
 
 interface GoogleScriptRunner {
   withSuccessHandler: (fn: (result: unknown) => void) => GoogleScriptRunner
@@ -52,12 +52,20 @@ export const api = {
   deleteClass: (id: string) => run<void>('deleteClass', id),
   getStudents: (id: string) => run<Student[]>('getStudents', id),
   syncRoster: (id: string) => run<Student[]>('syncRoster', id),
-  saveMemo: (id: string, number: number, memo: string) => run<void>('saveMemo', id, number, memo),
-  getAttendanceData: (id: string) => run<AttendanceData>('getAttendanceData', id),
-  addLesson: (id: string) => run<string>('addLesson', id),
-  deleteLesson: (id: string, date: string) => run<void>('deleteLesson', id, date),
-  updateLessonDate: (id: string, oldDate: string, newDate: string) =>
-    run<void>('updateLessonDate', id, oldDate, newDate),
+  // google.script.run は null のプロパティを落とすことがあり、時限未設定・未記録セルの status が undefined で届く。ここで null に戻す
+  getAttendanceData: async (id: string) => {
+    const data = await run<AttendanceData>('getAttendanceData', id)
+    const records = Object.fromEntries(Object.entries(data.records).map(([key, cells]) => [
+      key,
+      Object.fromEntries(Object.entries(cells).map(([n, cell]) => [n, { ...cell, status: cell.status ?? null }])),
+    ]))
+    return { ...data, lessons: data.lessons.map(l => ({ ...l, period: l.period ?? null })), records }
+  },
+  // 戻り値の absent は引き継ぎで欠席から始まる出席番号
+  addLesson: (id: string, period: number) => run<Lesson & { absent: number[] }>('addLesson', id, period),
+  deleteLesson: (id: string, lesson: Lesson) => run<void>('deleteLesson', id, lesson.date, lesson.period),
+  updateLesson: (id: string, from: Lesson, to: Lesson) =>
+    run<void>('updateLesson', id, from.date, from.period, to.date, to.period),
   saveAttendanceEdits: (id: string, edits: AttendanceEdit[]) =>
     run<void>('saveAttendanceEdits', id, edits),
 }

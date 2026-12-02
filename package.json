@@ -9,6 +9,7 @@
     "build:gas": "tsc -b && vite build --config vite.config.gas.ts",
     "copy:gas": "sh scripts/copy-gas.sh",
     "lint": "eslint .",
+    "check": "node src/utils/remainingLessons.check.ts && node src/utils/lessonPeriod.check.ts && node scripts/groupSheet.check.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
