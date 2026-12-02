@@ -481,9 +481,7 @@ function saveAttendanceEdits(id, edits) {
     const numbers = sheet.getRange(2, 1, lastRow - 1, 1).getValues().map(r => r[0])
     const dateCols = dateColumns_(header)
 
-    // ponytail: 列ごとに getValues/getNotes で読んでまとめ書きする形は実測で遅かった
-    // （1.05〜1.56秒 → 2.34〜2.71秒）。書き込みはGASがまとめて送るが、読み込みは毎回通信が
-    // 発生するため、読み込みを足すと遅くなる。1件ずつ setValue/setNote のこの形を保つ。
+    // 列ごとに読んでまとめ書きする形も試したが、実行時間の揺れ（同じコードで1〜3秒）に埋もれて差を確認できなかったため、単純なこの形にしている。
     edits.forEach(edit => {
       const rowIdx = numbers.indexOf(edit.number)
       const colInfo = dateCols.find(d => d.date === edit.date)
