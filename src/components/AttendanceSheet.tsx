@@ -11,7 +11,10 @@ interface Props {
 
 const FLUSH_DELAY_MS = 800
 const RETRY_DELAY_MS = 3000
-// 選択中の行・列に重ねる色（セル本来の背景色の上に半透明で載せる）
+// border-collapse の td では box-shadow（ring）が描かれないため outline で枠を付ける
+const SEL_CELL: React.CSSProperties = { outline: '4px solid #2563eb', outlineOffset: -4 }
+const NOTE_CELL: React.CSSProperties = { outline: '1px solid #60a5fa', outlineOffset: -1 }
+// 選択中の行・列に重ねる色（列見出しと行の番号・氏名のみ。出欠セルには重ねない）
 const SEL_BG: React.CSSProperties = { backgroundImage: 'linear-gradient(rgba(59,130,246,0.22), rgba(59,130,246,0.22))' }
 
 // ponytail: タブを開いている間だけのメモリキャッシュ（リロードで消える）。
@@ -436,8 +439,8 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
                       return (
                         <td
                           key={date}
-                          className={`border-b border-r ${zoneBBorder} text-center select-none ${isLocked ? '' : 'cursor-pointer'} ${config?.color || ''} ${selCol === date && selRow === s.number ? 'ring-4 ring-inset ring-blue-600' : rec?.note ? 'ring-1 ring-inset ring-blue-400' : ''}`}
-                          style={{ minWidth: 44, minHeight: 36, ...zoneBSep, ...(selCol === date || selRow === s.number ? SEL_BG : null) }}
+                          className={`border-b border-r ${zoneBBorder} text-center select-none ${isLocked ? '' : 'cursor-pointer'} ${config?.color || ''} `}
+                          style={{ minWidth: 44, minHeight: 36, ...zoneBSep, ...(selCol === date && selRow === s.number ? SEL_CELL : rec?.note ? NOTE_CELL : null) }}
                           onPointerDown={() => handlePointerDown(s.number, date)}
                           onPointerUp={() => handlePointerUp(s.number, date)}
                           onPointerCancel={() => { if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null } }}
