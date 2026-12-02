@@ -1,9 +1,11 @@
 import { useState, useEffect, type KeyboardEvent } from 'react'
 import { api } from '../gas/api'
 import type { SchoolClass } from '../types'
+import { RemainingLessons } from './RemainingLessons'
+import { TimetableGrid } from './TimetableGrid'
 
 interface Props {
-  onSelectClass: (id: string, name: string) => void
+  onSelectClass: (c: SchoolClass) => void
   onManageStudents: (id: string, name: string) => void
 }
 
@@ -28,6 +30,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editSubject, setEditSubject] = useState('')
   const [editTeacher, setEditTeacher] = useState('')
+  const [editTimetable, setEditTimetable] = useState('')
   const [busy, setBusy] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
   const [editError, setEditError] = useState<string | null>(null)
@@ -81,6 +84,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
     setEditError(null)
     try {
       await api.renameClass(c.id, c.gradeClass, subject, editTeacher.trim())
+      if (editTimetable !== c.timetable) await api.saveTimetable(c.id, editTimetable)
       setEditingId(null)
       load()
     } catch (e) {
@@ -299,6 +303,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
                     placeholder="担当教員（任意）"
                     className="basis-full border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1 text-sm"
                   />
+                  <TimetableGrid value={editTimetable} onChange={setEditTimetable} />
                 </div>
                 {editError && <p className="text-red-500 text-xs mt-1">保存に失敗しました: {editError}</p>}
                 <div className="mt-2 flex">
@@ -313,7 +318,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
             ) : (
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => onSelectClass(c.id, displayName(c))}
+                  onClick={() => onSelectClass(c)}
                   className="flex-1 text-left font-medium"
                 >
                   {displayName(c)}
@@ -322,6 +327,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
                   ) : (
                     <span className="ml-2 text-xs font-normal text-amber-600 dark:text-amber-400">担当未設定</span>
                   )}
+                  <RemainingLessons timetable={c.timetable} gradeClass={c.gradeClass} className="block mt-0.5 font-normal" />
                 </button>
                 <button
                   onClick={() => onManageStudents(c.id, displayName(c))}
@@ -330,7 +336,7 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
                   生徒
                 </button>
                 <button
-                  onClick={() => { setEditingId(c.id); setEditSubject(c.subject); setEditTeacher(c.teacher); setEditError(null) }}
+                  onClick={() => { setEditingId(c.id); setEditSubject(c.subject); setEditTeacher(c.teacher); setEditTimetable(c.timetable); setEditError(null) }}
                   className="text-gray-500 dark:text-gray-400 text-xs px-2 py-1 border border-gray-300 dark:border-gray-600 rounded"
                 >
                   編集

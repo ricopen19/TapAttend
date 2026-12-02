@@ -14,6 +14,7 @@ export interface SchoolClass {
   teacher: string // 担当教員名（空文字＝未設定）
   sortOrder: number
   createdAt: string
+  timetable: string // `月1,水3` 形式（空文字＝未設定）
 }
 
 export interface Student {
