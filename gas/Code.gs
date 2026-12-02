@@ -473,7 +473,6 @@ function updateLessonDate(id, oldDate, newDate) {
 
 // edits: [{ number, date, status, note }]
 // 戻り値なし: クライアントは楽観的更新済みで、保存後のフル再取得は使っていない。
-// 編集のある列ごとに値とメモをまとめて読み、メモリ上で書き換えて1回ずつ書き戻す。
 function saveAttendanceEdits(id, edits) {
   withLock_(() => {
     const { sheet, header } = getClassSheetAndHeader_(id)
