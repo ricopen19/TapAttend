@@ -28,3 +28,31 @@ function resetClassList() {
   const sheet = getAttendanceSs_().getSheetByName(CLASS_LIST_SHEET)
   if (sheet.getLastRow() > 1) sheet.deleteRows(2, sheet.getLastRow() - 1)
 }
+
+// 「日本の祝日」カレンダーの各イベントのタイトルと説明欄をログに出す（T39 の祝日の見分け方の確認用）。
+// 初回実行でカレンダー権限の承認を求められる。
+function dumpHolidayDescriptions() {
+  const cal = CalendarApp.getCalendarById(HOLIDAY_CALENDAR_ID) || CalendarApp.subscribeToCalendar(HOLIDAY_CALENDAR_ID)
+  const from = new Date()
+  const to = new Date(from.getFullYear() + 1, from.getMonth() + 1, 1)
+  cal.getEvents(from, to).forEach(e => {
+    console.log(`${Utilities.formatDate(e.getAllDayStartDate(), 'Asia/Tokyo', 'yyyy-MM-dd')} ${e.getTitle()} | ${e.getDescription()} | 祝日扱い=${isPublicHoliday_(e)}`)
+  })
+}
+
+// T39 の画面検証用に「試験」「休業期間」タブへ決まった行を書く（既存の行は消す）。
+// 時間割 月1,水3,金2 の 1年クラスで、2026-12-02 から数えると 12 回になる。
+// （成人の日 1/11 は除外、クリスマス 12/25 は祭日なので数える、休業期間 12/26〜1/7 は除外）
+function seedSchedule() {
+  getSchedule() // タブが無ければ作らせる
+  const ss = getAttendanceSs_()
+  const exam = ss.getSheetByName(EXAM_SHEET)
+  if (exam.getLastRow() > 1) exam.getRange(2, 1, exam.getLastRow() - 1, 5).clearContent().uncheck()
+  exam.getRange(2, 1, 2, 2).setValues([['学年末試験', new Date(2027, 0, 13)], ['2年だけの試験', new Date(2026, 11, 9)]])
+  exam.getRange(2, 3).check()
+  exam.getRange(3, 4).check()
+  const closure = ss.getSheetByName(CLOSURE_SHEET)
+  if (closure.getLastRow() > 1) closure.getRange(2, 1, closure.getLastRow() - 1, 3).clearContent()
+  closure.getRange(2, 1, 1, 3).setValues([['冬休み', new Date(2026, 11, 26), new Date(2027, 0, 7)]])
+  console.log(ss.getSpreadsheetTimeZone())
+}
