@@ -84,4 +84,5 @@ const ok = (r: ReturnType<typeof remainingLessons>) => {
   eq(r.skipped.map(formatSkipped), ['12/13（日）〜12/17（木）冬休み'], '休業期間の中の祝日は祝日として出ない')
   eq(r.count, 3, '回数は変わらない（12/7月2・12/9水1）')
 }
+eq(count(remainingLessons('月1,月1,月2,水3', 1, today, base)), 6, '同じコマの重複は1つに数える')
 console.log('remainingLessons: OK')

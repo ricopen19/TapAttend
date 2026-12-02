@@ -18,9 +18,9 @@ export type RemainingLessons =
   | { kind: 'none' }
   | { kind: 'ok'; count: number; examName: string; lessons: CountedLesson[]; skipped: SkippedDay[] }
 
-// `月1,水3` → ['月1', '水3']。空・不正な要素は捨てる。
+// `月1,水3` → ['月1', '水3']。空・不正な要素は捨て、同じコマの重複は1つにする。
 export function parseTimetable(s: string): string[] {
-  return s.split(',').map(x => x.trim()).filter(x => /^[月火水木金土][1-7]$/.test(x))
+  return [...new Set(s.split(',').map(x => x.trim()).filter(x => /^[月火水木金土][1-7]$/.test(x)))]
 }
 
 const toUtc = (ymd: string) => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))

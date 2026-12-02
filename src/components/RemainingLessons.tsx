@@ -30,7 +30,7 @@ export function RemainingLessons({ timetable, gradeClass, showNoExam = false, cl
         </button>
         {open && (
           <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setOpen(false)}>
-            <div className="bg-white dark:bg-gray-800 dark:text-gray-100 rounded-lg p-4 w-[28rem] max-w-[92vw] max-h-[85vh] flex flex-col shadow-lg" onClick={e => e.stopPropagation()}>
+            <div role="dialog" aria-modal="true" className="bg-white dark:bg-gray-800 dark:text-gray-100 rounded-lg p-4 w-[28rem] max-w-[92vw] max-h-[85vh] flex flex-col shadow-lg" onClick={e => e.stopPropagation()}>
               <div className="flex items-center justify-between mb-2">
                 <h3 className="font-bold text-lg">{formatRemaining(r)}</h3>
                 <button onClick={() => setOpen(false)} className="border border-gray-300 dark:border-gray-600 rounded px-4 py-2 text-base">閉じる</button>
@@ -41,7 +41,7 @@ export function RemainingLessons({ timetable, gradeClass, showNoExam = false, cl
                 {r.skipped.length > 0 && (
                   <>
                     <h4 className="font-bold mt-4 mb-1 text-gray-500 dark:text-gray-400">数えなかった日</h4>
-                    <ul className="text-gray-500 dark:text-gray-400">{r.skipped.map(x => <li key={`${x.reason}-${x.start}`} className="py-0.5">{formatSkipped(x)}</li>)}</ul>
+                    <ul className="text-gray-500 dark:text-gray-400">{r.skipped.map(x => <li key={`${x.reason}-${x.start}-${x.name}`} className="py-0.5">{formatSkipped(x)}</li>)}</ul>
                   </>
                 )}
               </div>
