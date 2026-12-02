@@ -409,9 +409,10 @@ function readClosures_() {
 }
 
 // 「日本の祝日」カレンダーには節分などの祝日でない行事も入る。見分けはここ1か所に集める。
-// ponytail: 説明欄に「祝日」を含むものだけ残す。実カレンダーで要検証（lead が検証環境で確認）。
+// 説明欄の1行目が、祝日は「祝日」、節分・七夕・銀行休業日などは「祭日」（2026-12 に実カレンダーで確認）。
+// 祭日の2行目には「[日本の祝日] に移動」という案内文があるので、部分一致では見分けられない。
 function isPublicHoliday_(event) {
-  return String(event.getDescription() || '').indexOf('祝日') >= 0
+  return String(event.getDescription() || '').split('\n')[0].trim() === '祝日'
 }
 
 // 今日から約13か月先までの祝日。カレンダーを毎回読まないよう数時間キャッシュする（CacheService は最大6時間）。
