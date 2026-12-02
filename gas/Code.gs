@@ -15,7 +15,7 @@
 //   セルの値=出欠記号、セルのノート=その日の備考。見出しはすべて書式なしテキスト。「状態」行は T41b 用で今は空。
 //   番号・氏名はクラス作成時と「名簿を再取り込み」（syncRoster）のときだけ名簿マスタから取り込む（学年組の全クラスに効く）。
 //   1つのスプレッドシートが学年組全体×1年分に膨れ上がらないよう、学年組単位でファイルを分けている。
-//   T41a 以前は教科ごとのタブ（`教科名_担当者名`）だった。移行後は「旧_」付きで残る（migrateToGroupSheet）。
+//   T41a 以前は教科ごとのタブ（`教科名_担当者名`）だった。移行後は「旧_」付きで残る（migrateToGroupSheetForReal）。
 //
 // クラスの id はクライアントに対しては `${組スプレッドシートID}:${タブ名}` という不透明な文字列として渡す。
 // 学年組のリネームは非対応（別ファイルへの移動が必要になるため）。クラスを削除して作り直してもらう。
@@ -519,7 +519,7 @@ function getClassInfo_(id) {
 function getGroupSheet_(groupSsId) {
   const sheet = openGroupSs_(groupSsId).getSheetByName(ATTENDANCE_SHEET)
   if (!sheet) {
-    throw new Error('この学年組はまだ学年組出席簿に移行されていません。管理者が migrateToGroupSheet を実行する必要があります。')
+    throw new Error('この学年組はまだ学年組出席簿に移行されていません。管理者が migrateToGroupSheetForReal を実行する必要があります。')
   }
   return sheet
 }
@@ -701,8 +701,9 @@ function saveAttendanceEdits(id, edits) {
 
 // ===== T41a 移行（本番の移行が済んだら、別のコミットでこの節ごと消す） =====
 //
-// GAS エディタで migrateToGroupSheet(true) を実行すると試し実行（何も書かない）、migrateToGroupSheet(false) で本番。
-// 引数なしは試し実行にする（うっかり本番にしない）。移行済み（「出席簿」タブがある）学年組は飛ばす。
+// GAS エディタの「実行」は引数を渡せないため、引数なしの migrateToGroupSheetDryRun（試し実行。何も書かない）と
+// migrateToGroupSheetForReal（本番）を実行する。本体の migrateToGroupSheet_ は末尾に _ を付けて一覧に出さない。
+// 本体は引数が false 以外なら試し実行にする（うっかり本番にしない）。移行済み（「出席簿」タブがある）学年組は飛ばす。
 // 組み立ては「出席簿_作成中」タブで行い、全セルの照合に通ってから、元のタブを「旧_」付きにし、最後に「出席簿」へ改名する。
 // 途中で失敗しても、「出席簿」が無い学年組はもう一度実行すれば作成中タブを作り直して続きから進む。
 
@@ -768,7 +769,10 @@ function logPlan_(classes, plan) {
   plan.errors.forEach(e => log_('  【問題】' + e))
 }
 
-function migrateToGroupSheet(dryRun) {
+function migrateToGroupSheetDryRun() { return migrateToGroupSheet_(true) }
+function migrateToGroupSheetForReal() { return migrateToGroupSheet_(false) }
+
+function migrateToGroupSheet_(dryRun) {
   const dry = dryRun !== false
   log_(dry ? '== 試し実行（何も書き込みません）==' : '== 本番の移行 ==')
   const groups = new Map()
