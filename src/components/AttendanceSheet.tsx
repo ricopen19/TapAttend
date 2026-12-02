@@ -147,7 +147,7 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   }
 
   const saveNote = () => {
-    if (!noteTarget || !data) return
+    if (!noteTarget || !data || busy) return
     const { number, date } = noteTarget
     const existingStatus = data.records[date]?.[number]?.status || 'present'
     setData(prev => {
@@ -251,10 +251,13 @@ export function AttendanceSheet({ classId, classNameLabel, isDark }: Props) {
   }
 
   const handlePointerUp = (number: number, date: string, e: React.PointerEvent<HTMLTableCellElement>) => {
-    if (isLocked || busy) return
+    const wasShortPress = longPressTimer.current !== null
     if (longPressTimer.current) {
       clearTimeout(longPressTimer.current)
       longPressTimer.current = null
+    }
+    if (isLocked || busy) return
+    if (wasShortPress) {
       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
       const POPUP_HEIGHT = 110
       const yBelow = rect.bottom + 4
