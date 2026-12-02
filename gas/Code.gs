@@ -238,6 +238,12 @@ function listClasses() {
   const lastRow = sheet.getLastRow()
   if (lastRow < 2) return []
   const values = sheet.getRange(2, 1, lastRow - 1, 7).getValues()
+  // 日付に化けた値を返すと google.script.run が応答しなくなるため、黙って固まらず原因を伝える
+  values.forEach((row, i) => {
+    if ([row[0], row[1], row[3]].some(v => v instanceof Date)) {
+      throw new Error(`クラス一覧の学年組が日付に変換されています（行 ${i + 2}）。セルを書式なしテキストにして入力し直してください`)
+    }
+  })
   return values
     .filter(row => row[2] && row[3])
     .map(row => ({
@@ -273,7 +279,10 @@ function createClass(gradeClass, subject, teacher) {
     const listSheet = getAttendanceSs_().getSheetByName(CLASS_LIST_SHEET)
     const createdAt = new Date().toISOString()
     const sortOrder = classes.length > 0 ? Math.max(...classes.map(c => c.sortOrder)) + 1 : 0
-    listSheet.appendRow([gradeClass, subject, groupSsId, tabName, sortOrder, createdAt, teacherName])
+    // appendRow だと「1-1」が日付に変換されるため、sortOrder 以外を書式なしテキストにして書く
+    const newRow = listSheet.getRange(listSheet.getLastRow() + 1, 1, 1, 7)
+    newRow.setNumberFormats([['@', '@', '@', '@', 'General', '@', '@']])
+    newRow.setValues([[gradeClass, subject, groupSsId, tabName, sortOrder, createdAt, teacherName]])
 
     const classSheet = isNew ? groupSs.getSheets()[0].setName(tabName) : groupSs.insertSheet(tabName)
     classSheet.getRange(1, 1, 1, 3).setValues([['番号', '氏名', 'メモ']])
