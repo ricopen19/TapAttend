@@ -17,7 +17,10 @@ export function useSchedule(): { schedule: Schedule | null; error: string | null
     let alive = true
     loadSchedule().then(
       schedule => alive && setState({ schedule, error: null }),
-      e => alive && setState({ schedule: null, error: e instanceof Error ? e.message : String(e) }),
+      e => {
+        console.error('予定（試験・休業期間・祝日）の取得に失敗しました:', e)
+        if (alive) setState({ schedule: null, error: e instanceof Error ? e.message : String(e) })
+      },
     )
     return () => { alive = false }
   }, [])

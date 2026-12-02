@@ -17,7 +17,14 @@ eq(count(remainingLessons(T, 1, today, base)), 6, '基本')
 eq(count(remainingLessons(T, 1, today, { ...base, holidays: ['2026-12-14'] })), 4, '月曜が祝日')
 eq(count(remainingLessons(T, 1, today, { ...base, closures: [{ name: '休', start: '2026-12-09', end: '2026-12-10' }] })), 5, '休業期間に水曜')
 eq(count(remainingLessons(T, 1, '2026-12-14', base)), 3, '今日が月曜なら今日も数える（14月,16水）')
-eq(remainingLessons(T, 1, '2026-12-21', base), { kind: 'none' }, '今日が初日: その試験は対象外')
+{
+  // 今日(12/21月)が初日の試験は対象外。次の試験(1/4)までを数える: 12/21月2・23水1・28月2・30水1 = 6
+  const s: Schedule = { ...base, exams: [...base.exams, { name: '次', start: '2027-01-04', grades: [1] }] }
+  const r = remainingLessons(T, 1, '2026-12-21', s)
+  eq(r.kind === 'ok' && r.examName, '次', '今日が初日: 次の試験')
+  eq(count(r), 6, '今日が初日: 次の試験までの回数')
+}
+eq(remainingLessons(T, 1, '2026-12-21', base), { kind: 'none' }, '今日が初日で次が無ければ none')
 {
   const s: Schedule = { ...base, exams: [{ name: '近', start: '2026-12-14', grades: [1] }, { name: '遠', start: '2026-12-21', grades: [1, 2] }] }
   const r = remainingLessons(T, 2, today, s)
