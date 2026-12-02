@@ -339,18 +339,21 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
               </>
             ) : (
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() => onSelectClass(c)}
-                  className="flex-1 text-left font-medium"
-                >
-                  {displayName(c)}
-                  {c.teacher ? (
-                    <span className="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">{c.teacher}</span>
-                  ) : (
-                    <span className="ml-2 text-xs font-normal text-amber-600 dark:text-amber-400">担当未設定</span>
-                  )}
+                <div className="flex-1">
+                  <button
+                    onClick={() => onSelectClass(c)}
+                    className="block w-full text-left font-medium"
+                  >
+                    {displayName(c)}
+                    {c.teacher ? (
+                      <span className="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">{c.teacher}</span>
+                    ) : (
+                      <span className="ml-2 text-xs font-normal text-amber-600 dark:text-amber-400">担当未設定</span>
+                    )}
+                  </button>
+                  {/* ボタンの中に入れ子にしない（内訳を開くボタンを持つため） */}
                   <RemainingLessons timetable={c.timetable} gradeClass={c.gradeClass} showNoExam className="block mt-0.5 font-normal" />
-                </button>
+                </div>
                 <button
                   onClick={() => onManageStudents(c.id, displayName(c))}
                   className="text-gray-500 dark:text-gray-400 text-xs px-2 py-1 border border-gray-300 dark:border-gray-600 rounded"

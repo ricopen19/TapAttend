@@ -427,12 +427,13 @@ function isPublicHoliday_(event) {
   return String(event.getDescription() || '').split('\n')[0].trim() === '祝日'
 }
 
-// 今日から約13か月先までの祝日。カレンダーを毎回読まないよう数時間キャッシュする（CacheService は最大6時間）。
+// 今日から約13か月先までの祝日 [{ date, name }]。カレンダーを毎回読まないよう数時間キャッシュする（CacheService は最大6時間）。
+// キーの版（holidays2）は値の形を変えたら上げる。古い形がキャッシュに残ると新しいクライアントが壊れた値を受け取るため。
 function getHolidays_() {
   const tz = Session.getScriptTimeZone()
   const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd')
   const cache = CacheService.getScriptCache()
-  const key = 'holidays:' + today
+  const key = 'holidays2:' + today
   const hit = cache.get(key)
   if (hit) return JSON.parse(hit)
 
@@ -440,7 +441,7 @@ function getHolidays_() {
   const from = new Date()
   const to = new Date(from.getTime() + 400 * 86400000)
   const holidays = calendar.getEvents(from, to).filter(isPublicHoliday_)
-    .map(e => Utilities.formatDate(e.getAllDayStartDate(), tz, 'yyyy-MM-dd'))
+    .map(e => ({ date: Utilities.formatDate(e.getAllDayStartDate(), tz, 'yyyy-MM-dd'), name: e.getTitle() }))
   cache.put(key, JSON.stringify(holidays), 6 * 60 * 60)
   return holidays
 }
