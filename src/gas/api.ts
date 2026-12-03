@@ -1,4 +1,4 @@
-import type { Schedule } from '../utils/remainingLessons'
+import type { CountedLesson, Schedule } from '../utils/remainingLessons'
 import type { AttendanceData, AttendanceEdit, Lesson, SchoolClass, Student } from '../types'
 
 interface GoogleScriptRunner {
@@ -41,6 +41,9 @@ function run<T>(functionName: string, ...args: unknown[]): Promise<T> {
   })
 }
 
+// これまでの授業日を補う確認画面の内容（T49）。lessons は作る授業日（日付順）
+export type BackfillPreview = { kind: 'noTerms' } | { kind: 'ok'; termName: string; termStart: string; lessons: CountedLesson[] }
+
 export const api = {
   listClasses: () => run<SchoolClass[]>('listClasses'),
   createClass: (gradeClass: string, subject: string, teacher: string) =>
@@ -67,6 +70,8 @@ export const api = {
   recordLesson: (id: string, lesson: Lesson) => run<void>('recordLesson', id, lesson.date, lesson.period),
   setLessonCancelled: (id: string, lesson: Lesson, cancelled: boolean) =>
     run<void>('setLessonCancelled', id, lesson.date, lesson.period, cancelled),
+  previewBackfill: (id: string) => run<BackfillPreview>('previewBackfill', id),
+  backfillLessons: (id: string) => run<number>('backfillLessons', id),
   deleteLesson: (id: string, lesson: Lesson) => run<void>('deleteLesson', id, lesson.date, lesson.period),
   updateLesson: (id: string, from: Lesson, to: Lesson) =>
     run<void>('updateLesson', id, from.date, from.period, to.date, to.period),
