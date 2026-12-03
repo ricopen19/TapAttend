@@ -748,44 +748,51 @@ function backfillRange_(terms, today) {
   return past ? { term: past, from: past.start, to: past.end } : null
 }
 
-// 補う授業日。判定は自動作成と同じ lessonsToCreate_ で、そのクラスにその日付の列が1本でもある日は丸ごと飛ばす
-// （時限未設定・休講の列や、同じ日の別の時限の列と二重にしないため）。
-function lessonsToBackfill_(timetable, grade, range, schedule, existingDates) {
-  return lessonsToCreate_(timetable, grade, range.from, range.to, schedule).filter(l => !existingDates.has(l.date))
+// 補う候補から、そのクラスに同じ日付の列が1本でもある日を丸ごと除く（記録済み・未記録・休講・時限未設定のどれでも。
+// 時限未設定の列や、同じ日の別の時限の列と二重にしないため）。columns は readGroupSheet_ の列（他のクラスの列は数えない）。
+function lessonsNotYetOnSheet_(candidates, columns, id) {
+  const existing = new Set(columns.filter(c => c.classId === id).map(c => c.date))
+  return candidates.filter(l => !existing.has(l.date))
 }
 
-// 補う授業日の計画。確認画面の一覧と作る処理で同じものを使う（作る側はロックの中でもう一度呼ぶ）
-function planBackfill_(id) {
+// 補う候補（出席簿に既にある日を除く前）。予定（試験・休業期間・祝日）と時間割を読むので、ロックの外で呼ぶ。
+// 判定は自動作成と同じ lessonsToCreate_。
+function backfillCandidates_(id) {
   const info = getClassInfo_(id)
   const terms = readTerms_()
   const range = backfillRange_(terms, todayTokyo_())
-  const sheet = getClassSheet_(id)
-  const { columns, bodyRows } = readGroupSheet_(sheet, false)
-  let lessons = []
+  let candidates = []
   if (range && hasTimetable_(info)) {
     const schedule = { exams: readExams_(), closures: readClosures_(), holidays: holidaysBetween_(range.from, range.to), terms }
-    const existing = new Set(columns.filter(c => c.classId === id).map(c => c.date))
-    lessons = lessonsToBackfill_(info.timetable, Number(gradeOf_(info.gradeClass)), range, schedule, existing)
+    candidates = lessonsToCreate_(info.timetable, Number(gradeOf_(info.gradeClass)), range.from, range.to, schedule)
   }
-  return { info, terms, range, lessons, sheet, bodyRows }
+  return { info, terms, range, candidates }
 }
 
 // 確認画面用。書かずに、補う授業日の一覧だけ返す
 function previewBackfill(id) {
-  const { terms, range, lessons } = planBackfill_(id)
+  const { info, terms, range, candidates } = backfillCandidates_(id)
   if (terms.length === 0) return { kind: 'noTerms' }
-  return { kind: 'ok', termName: range ? range.term.name : '', termStart: range ? range.term.start : '', lessons }
+  if (!hasTimetable_(info)) return { kind: 'noTimetable' }
+  const { columns } = readGroupSheet_(getClassSheet_(id), false)
+  return { kind: 'ok', termName: range ? range.term.name : '', termStart: range ? range.term.start : '', lessons: lessonsNotYetOnSheet_(candidates, columns, id) }
 }
 
-// 補う授業日を未記録で作り、作った件数を返す。「授業日作成済み」は今日より前に戻さない
+// 補う授業日を未記録で作り、作った件数を返す（確認画面の後に出席簿が変わっていれば、一覧と件数が違うことがある）。
+// 予定と時間割はロックの外で読み、ロックの中では出席簿の列を読み直して書くだけにする。「授業日作成済み」は今日より前に戻さない。
 function backfillLessons(id) {
+  const { info, candidates } = backfillCandidates_(id)
+  if (candidates.length === 0) return 0
   return withLock_(() => {
-    const { info, lessons, sheet, bodyRows } = planBackfill_(id)
+    const sheet = getClassSheet_(id)
+    const { columns, bodyRows } = readGroupSheet_(sheet, false)
+    const lessons = lessonsNotYetOnSheet_(candidates, columns, id)
     const row = findClassRow_(id)
     if (!row || lessons.length === 0) return 0
     appendUnrecordedLessons_(sheet, bodyRows, info, lessons)
     const today = todayTokyo_()
-    setLessonsCreatedThrough_(row, info.lessonsCreatedThrough > today ? info.lessonsCreatedThrough : today)
+    const current = getClassInfo_(id).lessonsCreatedThrough
+    setLessonsCreatedThrough_(row, current > today ? current : today)
     return lessons.length
   })
 }

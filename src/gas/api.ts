@@ -42,7 +42,7 @@ function run<T>(functionName: string, ...args: unknown[]): Promise<T> {
 }
 
 // これまでの授業日を補う確認画面の内容（T49）。lessons は作る授業日（日付順）
-export type BackfillPreview = { kind: 'noTerms' } | { kind: 'ok'; termName: string; termStart: string; lessons: CountedLesson[] }
+export type BackfillPreview = { kind: 'noTerms' } | { kind: 'noTimetable' } | { kind: 'ok'; termName: string; termStart: string; lessons: CountedLesson[] }
 
 export const api = {
   listClasses: () => run<SchoolClass[]>('listClasses'),

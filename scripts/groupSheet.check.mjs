@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 
 const src = fs.readFileSync(new URL('../gas/Code.gs', import.meta.url), 'utf8')
-const { inheritedAbsentRows_, lessonsToCreate_, backfillRange_, lessonsToBackfill_, lessonKey_, cellStatus_, lessonState_ } = vm.runInNewContext(
-  src + '\n;({ inheritedAbsentRows_, lessonsToCreate_, backfillRange_, lessonsToBackfill_, lessonKey_, cellStatus_, lessonState_ })',
+const { inheritedAbsentRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_ } = vm.runInNewContext(
+  src + '\n;({ inheritedAbsentRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_ })',
 )
 const { lessonsToCreate } = await import('../src/utils/remainingLessons.ts')
 
@@ -98,23 +98,38 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
 // --- これまでの授業日を補う（T49）。2026-09-02 は水曜、09-07 は月曜 ---
 {
   const T1 = { name: '2学期', start: '2026-09-01', end: '2026-12-24' }
-  const none = new Set()
+  // existing: 列のある日付の配列（状態はばらばらにする）。判定は自動作成と同じ lessonsToCreate_ で、既にある日を除く
+  const none = []
+  const STATES = ['recorded', 'unrecorded', 'cancelled']
   const run = (tt, today, terms, existing = none, over = {}) => {
     const range = backfillRange_(terms, today)
-    return range && lessonsToBackfill_(tt, 1, range, sched({ terms, ...over }), existing)
+    if (!range) return null
+    const columns = existing.map((date, i) => ({ classId: 'c1', date, period: i % 2 === 0 ? null : 1, state: STATES[i % 3] }))
+    return lessonsNotYetOnSheet_(lessonsToCreate_(tt, 1, range.from, range.to, sched({ terms, ...over })), columns, 'c1')
   }
   const all = run('月1,水3', '2026-12-03', [T1])
   eq(all.length, 27, '9/1〜12/3 の月1（13回）と水3（14回）が全部出る')
   eq([all[0], all[1], all.at(-1)], [L('2026-09-02', 3), L('2026-09-07', 1), L('2026-12-02', 3)], '日付順で、今日（12/3）までで終わる')
-  eq(run('月1,水3', '2026-12-03', [T1], new Set(['2026-10-05'])).length, 26, '時限未設定の列がある日（月曜 10/5）は出ない')
-  eq(run('月1,水3', '2026-12-03', [T1], new Set(['2026-10-07'])).some(l => l.date === '2026-10-07'), false, '休講の列がある日は出ない')
+  eq(run('月1,水3', '2026-12-03', [T1], ['2026-10-05']).length, 26, '時限未設定の列がある日（月曜 10/5）は出ない')
+  eq(run('月1,水3', '2026-12-03', [T1], ['2026-10-07']).some(l => l.date === '2026-10-07'), false, '休講の列がある日は出ない')
   {
-    const l = run('月1,月2', '2026-12-03', [T1], new Set(['2026-10-12']))
+    const l = run('月1,月2', '2026-12-03', [T1], ['2026-10-12'])
     eq(l.some(x => x.date === '2026-10-12'), false, '1限の列だけある日は2限も作らない')
     eq(l.some(x => x.date === '2026-10-05' && x.period === 2), true, '列の無い日は両方出る')
   }
   eq(run('月1,水3', '2026-12-03', [T1], none, { holidays: [{ date: '2026-09-21', name: '祝' }], closures: [{ name: '休', start: '2026-10-05', end: '2026-10-09' }],
     exams: [{ name: '中間', start: '2026-11-02', end: '2026-11-06', grades: [1] }] }).length, 22, '祝日（9/21月）・休業期間（10/5月・10/7水）・試験期間（11/2月・11/4水）の5つを除く')
+  // 休講・未記録・時限未設定のどの列がある日も除く。他のクラスの列は数えない
+  {
+    const cols = [
+      { classId: 'c1', date: '2026-10-05', period: null, state: 'recorded' },
+      { classId: 'c1', date: '2026-10-07', period: 3, state: 'cancelled' },
+      { classId: 'c1', date: '2026-10-12', period: 1, state: 'unrecorded' },
+      { classId: 'c2', date: '2026-10-14', period: 3, state: 'recorded' },
+    ]
+    const cand = ['2026-10-05', '2026-10-07', '2026-10-12', '2026-10-14'].map(date => L(date, 1))
+    eq(lessonsNotYetOnSheet_(cand, cols, 'c1'), [L('2026-10-14', 1)], '既にある日（時限未設定・休講・未記録）を除き、他のクラスの列は数えない')
+  }
   eq(backfillRange_([T1], '2026-12-28'), { term: T1, from: '2026-09-01', to: '2026-12-24' }, '今日が学期の外なら直前の学期の全体')
   eq(backfillRange_([T1, { name: '3学期', start: '2027-01-08', end: '2027-03-24' }], '2026-12-28').term.name, '2学期', '複数の学期: 今日より前で最後に終わった学期')
   eq(backfillRange_([T1], '2026-08-01'), null, '最初の学期より前は範囲なし')

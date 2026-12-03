@@ -212,12 +212,14 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
 
   const runBackfill = async () => {
     if (busy) return
+    const expected = backfill !== null && backfill !== 'loading' && backfill.kind === 'ok' ? backfill.lessons.length : null
     setBackfill(null)
     startBusy()
     try {
       await flushOrThrow()
-      await api.backfillLessons(classId)
+      const created = await api.backfillLessons(classId)
       await load()
+      if (expected !== null && created !== expected) alert(`${created}コマ作りました（確認画面の後に出席簿が変わったため）`)
     } catch (e) {
       alert('授業日を補うのに失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
@@ -653,9 +655,9 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => backfill !== 'loading' && setBackfill(null)}>
           <div role="dialog" aria-modal="true" className="bg-white dark:bg-gray-800 dark:text-gray-100 rounded-lg p-4 w-[32rem] max-w-[92vw] max-h-[85vh] flex flex-col shadow-lg text-base" onClick={e => e.stopPropagation()}>
             {backfill === 'loading' && <p className="py-6 text-center">授業日を調べています…</p>}
-            {backfill !== 'loading' && backfill.kind === 'noTerms' && (
+            {backfill !== 'loading' && (backfill.kind === 'noTerms' || backfill.kind === 'noTimetable') && (
               <>
-                <p className="py-4 text-lg font-bold">学期が未登録です</p>
+                <p className="py-4 text-lg font-bold">{backfill.kind === 'noTerms' ? '学期が未登録です' : '時間割が未設定です'}</p>
                 <div className="flex justify-end"><button onClick={() => setBackfill(null)} className="border border-gray-300 dark:border-gray-600 rounded px-5 py-3">閉じる</button></div>
               </>
             )}
@@ -667,7 +669,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                   <>
                     <p className="mb-2">
                       {backfill.termName}（{+backfill.termStart.slice(5, 7)}/{+backfill.termStart.slice(8, 10)}〜）の時間割から、まだ無い授業日を <b>{backfill.lessons.length}コマ</b> 作ります。作った授業日は「未記録」になります。すでに出席簿にある日は変えません。
-                      <br />行事などで授業がなかった日も含まれます。作ったあと「休講」にするか × で消してください。
+                      <br />行事などで授業がなかった日も含まれます。作ったあと「休講」にしてください（× で消すと、次に補うときにまた作られます）。
                     </p>
                     <ul className="overflow-y-auto border border-gray-300 dark:border-gray-600 rounded p-2 mb-3 min-h-[6rem]">
                       {backfill.lessons.map(l => <li key={`${l.date}-${l.period}`} className="py-0.5">{formatLesson(l)}</li>)}
