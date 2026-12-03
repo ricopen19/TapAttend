@@ -46,11 +46,10 @@ eq(lessonKey_('2026-12-07', null), '2026-12-07#', 'キー（時限未設定）')
 // 未記録の列も、先生が値を入れたセルは引き継ぐ（1限の先生が記録を押す前でも、2限の3番は欠席）。休講の列と全セル空の列は元にしない
 {
   const c = (period, values, state) => ({ date: D, period, values, state })
-  const src = cols => cols
-  eq(inheritedAbsentRows_(src([c(1, [P, P, A, P], 'unrecorded')]), D, 2), [2], '未記録の列の欠席も引き継ぐ')
-  eq(inheritedAbsentRows_(src([c(1, [P, P, A, P], 'recorded'), c(2, ['', '', '', ''], 'unrecorded')]), D, 3), [2], '全セル空の未記録の列は飛ばし、さらに前の欠席を見る')
-  eq(inheritedAbsentRows_(src([c(1, [P, P, A, P], 'cancelled')]), D, 2), [], '休講の列は元にしない')
-  eq(inheritedAbsentRows_(src([c(1, [P, P, A, P], 'recorded'), c(2, [A, '', '', ''], 'cancelled')]), D, 3), [2], '休講の列を飛ばして前の列を見る')
+  eq(inheritedAbsentRows_([c(1, [P, P, A, P], 'unrecorded')], D, 2), [2], '未記録の列の欠席も引き継ぐ')
+  eq(inheritedAbsentRows_([c(1, [P, P, A, P], 'recorded'), c(2, ['', '', '', ''], 'unrecorded')], D, 3), [2], '全セル空の未記録の列は飛ばし、さらに前の欠席を見る')
+  eq(inheritedAbsentRows_([c(1, [P, P, A, P], 'cancelled')], D, 2), [], '休講の列は元にしない')
+  eq(inheritedAbsentRows_([c(1, [P, P, A, P], 'recorded'), c(2, [A, '', '', ''], 'cancelled')], D, 3), [2], '休講の列を飛ばして前の列を見る')
 }
 // 生徒ごとに、値が入っている最も遅い時限を見る（レビューの例: 1限の5番が欠席、2限は2番だけ入力済み → 3限で5番は欠席、2番は出席のまま）
 {

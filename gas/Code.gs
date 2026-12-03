@@ -699,6 +699,8 @@ function holidaysBetween_(from, to) {
 
 const addDays_ = (ymd, n) => new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10)) + n * 86400000).toISOString().slice(0, 10)
 
+const hasTimetable_ = info => info.timetable.trim() !== ''
+
 // 前回作った日の翌日〜今日の授業日を、時間割から空（未記録）で作る（T41b）。呼び出し側が withLock_ の中で呼ぶ。
 // 学期が空・時間割が空のときは何も作らず、作成済みの日も進めない（書き忘れを直したら、そこから作る）。
 function createDueLessons_(id, today) {
@@ -728,8 +730,6 @@ function createDueLessons_(id, today) {
   cell.setNumberFormat('@')
   cell.setValue(today)
 }
-
-const hasTimetable_ = info => info.timetable.trim() !== ''
 
 // 返す lessons[].state は recorded / unrecorded / cancelled。inherited は未記録の授業日ごとの「引き継ぎで欠席になる出席番号」
 // （クライアントは他クラスの列を持たないのでサーバが返す）。授業日の自動作成もここで行うが、失敗しても出席簿は開けるようにする。

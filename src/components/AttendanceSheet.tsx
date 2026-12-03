@@ -170,6 +170,16 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }
   }
 
+  // 授業日の操作の失敗。他の端末で授業日が変わっていたなら、アラートを1回出して読み直す
+  const alertOrReload = async (failure: string, e: unknown) => {
+    if (isStaleLesson(e)) {
+      alert('この授業日は他の端末で変更されました。画面を読み直します。')
+      await load()
+    } else {
+      alert(failure + (e instanceof Error ? e.message : String(e)))
+    }
+  }
+
   // 未記録の授業日を記録済みにする。サーバがその時点の引き継ぎで空のセルを埋める（引き継ぎの生徒は欠席、ほかは出席）。
   // 結果は読み直して、サーバの内容どおりに表示する（薄い引き継ぎ表示が古いまま残らない）
   const recordLesson = async (lesson: Lesson) => {
@@ -180,12 +190,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       await api.recordLesson(classId, lesson)
       await load()
     } catch (e) {
-      if (isStaleLesson(e)) {
-        alert('この授業日は他の端末で変更されました。画面を読み直します。')
-        await load()
-      } else {
-        alert('授業日の記録に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
-      }
+      await alertOrReload('授業日の記録に失敗しました: ', e)
     } finally {
       setBusy(false)
     }
@@ -200,12 +205,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       await api.setLessonCancelled(classId, lesson, lesson.state !== 'cancelled')
       await load()
     } catch (e) {
-      if (isStaleLesson(e)) {
-        alert('この授業日は他の端末で変更されました。画面を読み直します。')
-        await load()
-      } else {
-        alert('休講の切り替えに失敗しました: ' + (e instanceof Error ? e.message : String(e)))
-      }
+      await alertOrReload('休講の切り替えに失敗しました: ', e)
     } finally {
       setBusy(false)
     }
