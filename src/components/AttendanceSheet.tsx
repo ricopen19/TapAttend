@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
-import { api } from '../gas/api'
+import { api, type BackfillPreview } from '../gas/api'
 import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, LessonInfo, SchoolClass } from '../types'
 import { RemainingLessons } from './RemainingLessons'
 import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, LESSON_NOT_FOUND, LESSON_STATE_CHANGED, lessonKey, periodLabel, compareLessons } from '../types'
 import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
+import { formatLesson } from '../utils/remainingLessons'
 
 interface Props {
   classId: string
@@ -51,6 +52,8 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const [pickingPeriod, setPickingPeriod] = useState(false)
   const [isLocked, setIsLocked] = useState(true)
   const [busy, setBusy] = useState(false)
+  // 「これまでの授業日を補う」の確認画面。null=閉じている、'loading'=一覧を取得中
+  const [backfill, setBackfill] = useState<BackfillPreview | 'loading' | null>(null)
   const [adding, setAdding] = useState(false) // 「授業日追加」の処理中だけ。ボタンの文言用
   // 入力バー用の選択。列は lessonKey（日付＋時限）1つで持つ
   const [selCol, setSelCol] = useState<string | null>(null)
@@ -191,6 +194,34 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       await load()
     } catch (e) {
       await alertOrReload('授業日の記録に失敗しました: ', e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const openBackfill = async () => {
+    if (busy) return
+    setBackfill('loading')
+    try {
+      setBackfill(await api.previewBackfill(classId))
+    } catch (e) {
+      setBackfill(null)
+      alert('授業日の一覧の取得に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
+    }
+  }
+
+  const runBackfill = async () => {
+    if (busy) return
+    const expected = backfill !== null && backfill !== 'loading' && backfill.kind === 'ok' ? backfill.lessons.length : null
+    setBackfill(null)
+    startBusy()
+    try {
+      await flushOrThrow()
+      const created = await api.backfillLessons(classId)
+      await load()
+      if (expected !== null && created !== expected) alert(`${created}コマ作りました（確認画面の後に出席簿が変わったため）`)
+    } catch (e) {
+      alert('授業日を補うのに失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
       setBusy(false)
     }
@@ -414,6 +445,15 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         >
           {adding ? '追加中...' : '＋ 授業日追加'}
         </button>
+        {!isLocked && (
+          <button
+            onClick={openBackfill}
+            disabled={busy}
+            className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-3 py-1.5 rounded text-sm disabled:opacity-40"
+          >
+            これまでの授業日を補う
+          </button>
+        )}
         <button onClick={exportCsv} className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-3 py-1.5 rounded text-sm">
           CSV出力
         </button>
@@ -606,6 +646,42 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                 <span className="text-sm leading-tight">{STATUS_CONFIG[status].label}</span>
               </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* これまでの授業日を補う（確認） */}
+      {backfill && (
+        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => backfill !== 'loading' && setBackfill(null)}>
+          <div role="dialog" aria-modal="true" className="bg-white dark:bg-gray-800 dark:text-gray-100 rounded-lg p-4 w-[32rem] max-w-[92vw] max-h-[85vh] flex flex-col shadow-lg text-base" onClick={e => e.stopPropagation()}>
+            {backfill === 'loading' && <p className="py-6 text-center">授業日を調べています…</p>}
+            {backfill !== 'loading' && (backfill.kind === 'noTerms' || backfill.kind === 'noTimetable') && (
+              <>
+                <p className="py-4 text-lg font-bold">{backfill.kind === 'noTerms' ? '学期が未登録です' : '時間割が未設定です'}</p>
+                <div className="flex justify-end"><button onClick={() => setBackfill(null)} className="border border-gray-300 dark:border-gray-600 rounded px-5 py-3">閉じる</button></div>
+              </>
+            )}
+            {backfill !== 'loading' && backfill.kind === 'ok' && (
+              <>
+                {backfill.lessons.length === 0 ? (
+                  <p className="py-4 text-lg font-bold">補う授業日はありません</p>
+                ) : (
+                  <>
+                    <p className="mb-2">
+                      {backfill.termName}（{+backfill.termStart.slice(5, 7)}/{+backfill.termStart.slice(8, 10)}〜）の時間割から、まだ無い授業日を <b>{backfill.lessons.length}コマ</b> 作ります。作った授業日は「未記録」になります。すでに出席簿にある日は変えません。
+                      <br />行事などで授業がなかった日も含まれます。作ったあと「休講」にしてください（× で消すと、次に補うときにまた作られます）。
+                    </p>
+                    <ul className="overflow-y-auto border border-gray-300 dark:border-gray-600 rounded p-2 mb-3 min-h-[6rem]">
+                      {backfill.lessons.map(l => <li key={`${l.date}-${l.period}`} className="py-0.5">{formatLesson(l)}</li>)}
+                    </ul>
+                  </>
+                )}
+                <div className="flex justify-end gap-3">
+                  <button onClick={() => setBackfill(null)} className="border border-gray-300 dark:border-gray-600 rounded px-5 py-3">{backfill.lessons.length === 0 ? '閉じる' : 'やめる'}</button>
+                  {backfill.lessons.length > 0 && <button onClick={runBackfill} className="bg-blue-600 text-white rounded px-5 py-3 font-bold">作る</button>}
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

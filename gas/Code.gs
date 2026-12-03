@@ -715,20 +715,86 @@ function createDueLessons_(id, today) {
     const due = lessonsToCreate_(info.timetable, Number(gradeOf_(info.gradeClass)), from, today, schedule)
     const sheet = getClassSheet_(id)
     const { columns, bodyRows } = readGroupSheet_(sheet, false)
-    const fresh = due.filter(l => !findLessonCol_(columns, id, l.date, l.period))
-    if (fresh.length > 0) {
-      const start = Math.max(sheet.getLastColumn(), FIRST_LESSON_COL - 1) + 1
-      ensureSize_(sheet, HEADER_ROWS + bodyRows, start + fresh.length - 1)
-      const range = sheet.getRange(1, start, HEADER_ROWS, fresh.length)
-      range.setNumberFormat('@')
-      range.setValues([0, 1, 2, 3, 4].map(r => fresh.map(l => [l.date, String(l.period), info.subject, id, STATE_UNRECORDED][r])))
-    }
+    appendUnrecordedLessons_(sheet, bodyRows, info, due.filter(l => !findLessonCol_(columns, id, l.date, l.period)))
   }
+  setLessonsCreatedThrough_(row, today)
+}
+
+// 空（状態 `未記録`）の授業日の列を、出席簿の右端にまとめて足す
+function appendUnrecordedLessons_(sheet, bodyRows, info, lessons) {
+  if (lessons.length === 0) return
+  const start = Math.max(sheet.getLastColumn(), FIRST_LESSON_COL - 1) + 1
+  ensureSize_(sheet, HEADER_ROWS + bodyRows, start + lessons.length - 1)
+  const range = sheet.getRange(1, start, HEADER_ROWS, lessons.length)
+  range.setNumberFormat('@')
+  range.setValues([0, 1, 2, 3, 4].map(r => lessons.map(l => [l.date, String(l.period), info.subject, info.id, STATE_UNRECORDED][r])))
+}
+
+function setLessonsCreatedThrough_(row, ymd) {
   const header = row.listSheet.getRange(1, LESSONS_CREATED_COL)
   if (!header.getValue()) header.setValue('授業日作成済み') // この列より前に作られた司令塔の自己修復
   const cell = row.listSheet.getRange(row.rowIndex, LESSONS_CREATED_COL)
   cell.setNumberFormat('@')
-  cell.setValue(today)
+  cell.setValue(ymd)
+}
+
+// --- これまでの授業日を補う（T49） ---
+
+// 補う範囲: 今日を含む学期の開始日〜今日。今日が学期の外なら、今日より前で最後に終わった学期の開始日〜終了日。無ければ null
+function backfillRange_(terms, today) {
+  const current = terms.find(t => t.start <= today && today <= t.end)
+  if (current) return { term: current, from: current.start, to: today }
+  const past = terms.filter(t => t.end < today).sort((a, b) => (a.end < b.end ? 1 : -1))[0]
+  return past ? { term: past, from: past.start, to: past.end } : null
+}
+
+// 補う候補から、そのクラスに同じ日付の列が1本でもある日を丸ごと除く（記録済み・未記録・休講・時限未設定のどれでも。
+// 時限未設定の列や、同じ日の別の時限の列と二重にしないため）。columns は readGroupSheet_ の列（他のクラスの列は数えない）。
+function lessonsNotYetOnSheet_(candidates, columns, id) {
+  const existing = new Set(columns.filter(c => c.classId === id).map(c => c.date))
+  return candidates.filter(l => !existing.has(l.date))
+}
+
+// 補う候補（出席簿に既にある日を除く前）。予定（試験・休業期間・祝日）と時間割を読むので、ロックの外で呼ぶ。
+// 判定は自動作成と同じ lessonsToCreate_。
+function backfillCandidates_(id) {
+  const info = getClassInfo_(id)
+  const terms = readTerms_()
+  const range = backfillRange_(terms, todayTokyo_())
+  let candidates = []
+  if (range && hasTimetable_(info)) {
+    const schedule = { exams: readExams_(), closures: readClosures_(), holidays: holidaysBetween_(range.from, range.to), terms }
+    candidates = lessonsToCreate_(info.timetable, Number(gradeOf_(info.gradeClass)), range.from, range.to, schedule)
+  }
+  return { info, terms, range, candidates }
+}
+
+// 確認画面用。書かずに、補う授業日の一覧だけ返す
+function previewBackfill(id) {
+  const { info, terms, range, candidates } = backfillCandidates_(id)
+  if (terms.length === 0) return { kind: 'noTerms' }
+  if (!hasTimetable_(info)) return { kind: 'noTimetable' }
+  const { columns } = readGroupSheet_(getClassSheet_(id), false)
+  return { kind: 'ok', termName: range ? range.term.name : '', termStart: range ? range.term.start : '', lessons: lessonsNotYetOnSheet_(candidates, columns, id) }
+}
+
+// 補う授業日を未記録で作り、作った件数を返す（確認画面の後に出席簿が変わっていれば、一覧と件数が違うことがある）。
+// 予定と時間割はロックの外で読み、ロックの中では出席簿の列を読み直して書くだけにする。「授業日作成済み」は今日より前に戻さない。
+function backfillLessons(id) {
+  const { info, candidates } = backfillCandidates_(id)
+  if (candidates.length === 0) return 0
+  return withLock_(() => {
+    const sheet = getClassSheet_(id)
+    const { columns, bodyRows } = readGroupSheet_(sheet, false)
+    const lessons = lessonsNotYetOnSheet_(candidates, columns, id)
+    const row = findClassRow_(id)
+    if (!row || lessons.length === 0) return 0
+    appendUnrecordedLessons_(sheet, bodyRows, info, lessons)
+    const today = todayTokyo_()
+    const current = getClassInfo_(id).lessonsCreatedThrough
+    setLessonsCreatedThrough_(row, current > today ? current : today)
+    return lessons.length
+  })
 }
 
 // 返す lessons[].state は recorded / unrecorded / cancelled。inherited は未記録の授業日ごとの「引き継ぎで欠席になる出席番号」
