@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 
 const src = fs.readFileSync(new URL('../gas/Code.gs', import.meta.url), 'utf8')
-const { inheritedAbsentRows_, inheritSources_, lessonsToCreate_, lessonKey_, cellStatus_, lessonState_ } = vm.runInNewContext(
-  src + '\n;({ inheritedAbsentRows_, inheritSources_, lessonsToCreate_, lessonKey_, cellStatus_, lessonState_ })',
+const { inheritedAbsentRows_, lessonsToCreate_, lessonKey_, cellStatus_, lessonState_ } = vm.runInNewContext(
+  src + '\n;({ inheritedAbsentRows_, lessonsToCreate_, lessonKey_, cellStatus_, lessonState_ })',
 )
 const { lessonsToCreate } = await import('../src/utils/remainingLessons.ts')
 
@@ -46,13 +46,19 @@ eq(lessonKey_('2026-12-07', null), '2026-12-07#', 'キー（時限未設定）')
 // 未記録の列も、先生が値を入れたセルは引き継ぐ（1限の先生が記録を押す前でも、2限の3番は欠席）。休講の列と全セル空の列は元にしない
 {
   const c = (period, values, state) => ({ date: D, period, values, state })
-  const src = cols => inheritSources_(cols)
+  const src = cols => cols
   eq(inheritedAbsentRows_(src([c(1, [P, P, A, P], 'unrecorded')]), D, 2), [2], '未記録の列の欠席も引き継ぐ')
   eq(inheritedAbsentRows_(src([c(1, [P, P, A, P], 'recorded'), c(2, ['', '', '', ''], 'unrecorded')]), D, 3), [2], '全セル空の未記録の列は飛ばし、さらに前の欠席を見る')
   eq(inheritedAbsentRows_(src([c(1, [P, P, A, P], 'cancelled')]), D, 2), [], '休講の列は元にしない')
   eq(inheritedAbsentRows_(src([c(1, [P, P, A, P], 'recorded'), c(2, [A, '', '', ''], 'cancelled')]), D, 3), [2], '休講の列を飛ばして前の列を見る')
 }
-eq([lessonState_(''), lessonState_('未記録'), lessonState_('休講'), lessonState_('不明')], ['recorded', 'unrecorded', 'cancelled', 'recorded'], '状態の読み取り')
+// 生徒ごとに、値が入っている最も遅い時限を見る（レビューの例: 1限の5番が欠席、2限は2番だけ入力済み → 3限で5番は欠席、2番は出席のまま）
+{
+  const c = (period, values, state) => ({ date: D, period, values, state })
+  eq(inheritedAbsentRows_([c(1, [P, P, P, P, A], 'recorded'), c(2, ['', P, '', '', ''], 'unrecorded')], D, 3), [4], '2限で空の生徒は1限の欠席を引き継ぐ')
+  eq(inheritedAbsentRows_([c(1, [A, A, P, P, P], 'recorded'), c(2, ['', P, '', '', ''], 'unrecorded')], D, 3), [0], '2限で値のある生徒は2限を見る（1番は引き継ぐ、2番は出席）')
+}
+eq(['', '未記録', '休講', '休講:未記録', '不明'].map(lessonState_), ['recorded', 'unrecorded', 'cancelled', 'cancelled', 'recorded'], '状態の読み取り')
 
 // --- 授業日の自動作成（2026-12-07 は月曜） ---
 const TERMS = [{ name: '2学期', start: '2026-09-01', end: '2026-12-25' }]

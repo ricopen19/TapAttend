@@ -63,8 +63,8 @@ export const api = {
   },
   // 戻り値の absent は引き継ぎで欠席から始まる出席番号
   addLesson: (id: string, period: number) => run<Lesson & { absent: number[] }>('addLesson', id, period),
-  // 未記録の授業日を記録済みにする。戻り値の absent は、空だったセルのうち引き継ぎで欠席にした出席番号
-  recordLesson: (id: string, lesson: Lesson) => run<{ absent: number[] }>('recordLesson', id, lesson.date, lesson.period),
+  // 未記録の授業日を記録済みにする（空のセルはサーバが埋める。結果は読み直して受け取る）
+  recordLesson: (id: string, lesson: Lesson) => run<void>('recordLesson', id, lesson.date, lesson.period),
   setLessonCancelled: (id: string, lesson: Lesson, cancelled: boolean) =>
     run<void>('setLessonCancelled', id, lesson.date, lesson.period, cancelled),
   deleteLesson: (id: string, lesson: Lesson) => run<void>('deleteLesson', id, lesson.date, lesson.period),

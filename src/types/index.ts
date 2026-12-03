@@ -65,6 +65,9 @@ export interface AttendanceEdit extends Lesson {
 // 授業日が他の端末で消された・直されたときのサーバーのエラー。Code.gs の LESSON_NOT_FOUND と同じ文字列にする
 export const LESSON_NOT_FOUND = '授業日が見つかりません。画面を開き直してください。'
 
+// 記録済み・休講の授業日を記録する、休講の列へ書き込むなど、授業日の状態が他の端末で変わっていたときのエラー。Code.gs の LESSON_STATE_CHANGED と同じ文字列にする
+export const LESSON_STATE_CHANGED = '授業日の状態が他の端末で変わりました。画面を開き直してください。'
+
 // ステータスの表示定義
 export const STATUS_CONFIG: Record<AttendanceStatus, { label: string; symbol: string; color: string }> = {
   present:    { label: '出席', symbol: '○', color: 'bg-green-100 text-green-800' },

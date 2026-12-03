@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { api } from '../gas/api'
 import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, LessonInfo, SchoolClass } from '../types'
 import { RemainingLessons } from './RemainingLessons'
-import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, LESSON_NOT_FOUND, lessonKey, periodLabel, compareLessons } from '../types'
+import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, LESSON_NOT_FOUND, LESSON_STATE_CHANGED, lessonKey, periodLabel, compareLessons } from '../types'
 import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
 
 interface Props {
@@ -25,6 +25,9 @@ const SEL_BG: React.CSSProperties = { backgroundImage: 'linear-gradient(rgba(59,
 // 前回表示を即座に出しつつ裏で再取得するSWR的な動きにして、クラスを開き直すたびの
 // 待ち時間をなくす。localStorage等への永続化はしない（他教員・他端末との不整合を避けるため）。
 const attendanceCache = new Map<string, AttendanceData>()
+
+// 授業日が消された・直された・状態が変わった（他の端末の操作）。再送しても直らないので、画面を読み直す
+const isStaleLesson = (e: unknown) => e instanceof Error && (e.message.includes(LESSON_NOT_FOUND) || e.message.includes(LESSON_STATE_CHANGED))
 
 const editKey = (e: AttendanceEdit) => `${e.number}-${lessonKey(e)}`
 
@@ -86,7 +89,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         return true
       } catch (e) {
         // 授業日が消えていると再送しても直らない。未保存の編集を捨て、サーバーの状態を読み直す
-        if (e instanceof Error && e.message.includes(LESSON_NOT_FOUND)) {
+        if (isStaleLesson(e)) {
           alert('授業日が他の端末で変更・削除されたため、未保存の入力を破棄しました。画面を読み直します。')
           void load()
           return true
@@ -167,25 +170,22 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }
   }
 
-  // 未記録の授業日を記録済みにする。サーバがその時点の引き継ぎで空のセルを埋める（引き継ぎの生徒は欠席、ほかは出席）
+  // 未記録の授業日を記録済みにする。サーバがその時点の引き継ぎで空のセルを埋める（引き継ぎの生徒は欠席、ほかは出席）。
+  // 結果は読み直して、サーバの内容どおりに表示する（薄い引き継ぎ表示が古いまま残らない）
   const recordLesson = async (lesson: Lesson) => {
     if (busy) return
     startBusy()
     try {
       await flushOrThrow()
-      const { absent } = await api.recordLesson(classId, lesson)
-      const key = lessonKey(lesson)
-      const absentSet = new Set(absent)
-      setData(prev => {
-        if (!prev) return prev
-        const cells = { ...prev.records[key] }
-        prev.students.forEach(s => {
-          if (cells[s.number]?.status == null) cells[s.number] = { status: absentSet.has(s.number) ? 'absent' : 'present', note: cells[s.number]?.note ?? '' }
-        })
-        return { ...prev, lessons: prev.lessons.map(l => lessonKey(l) === key ? { ...l, state: 'recorded' } : l), records: { ...prev.records, [key]: cells } }
-      })
+      await api.recordLesson(classId, lesson)
+      await load()
     } catch (e) {
-      alert('授業日の記録に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
+      if (isStaleLesson(e)) {
+        alert('この授業日は他の端末で変更されました。画面を読み直します。')
+        await load()
+      } else {
+        alert('授業日の記録に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
+      }
     } finally {
       setBusy(false)
     }
@@ -200,7 +200,12 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       await api.setLessonCancelled(classId, lesson, lesson.state !== 'cancelled')
       await load()
     } catch (e) {
-      alert('休講の切り替えに失敗しました: ' + (e instanceof Error ? e.message : String(e)))
+      if (isStaleLesson(e)) {
+        alert('この授業日は他の端末で変更されました。画面を読み直します。')
+        await load()
+      } else {
+        alert('休講の切り替えに失敗しました: ' + (e instanceof Error ? e.message : String(e)))
+      }
     } finally {
       setBusy(false)
     }
