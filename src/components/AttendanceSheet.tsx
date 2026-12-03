@@ -48,6 +48,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const [pickingPeriod, setPickingPeriod] = useState(false)
   const [isLocked, setIsLocked] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(false) // 「授業日追加」の処理中だけ。ボタンの文言用
   // 入力バー用の選択。列は lessonKey（日付＋時限）1つで持つ
   const [selCol, setSelCol] = useState<string | null>(null)
   const [selRow, setSelRow] = useState<number | null>(null)
@@ -147,6 +148,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     if (busy) return
     setPickingPeriod(false)
     startBusy()
+    setAdding(true)
     try {
       await flushOrThrow()
       const added = await api.addLesson(classId, period)
@@ -160,6 +162,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     } catch (e) {
       alert('授業日の追加に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
+      setAdding(false)
       setBusy(false)
     }
   }
@@ -365,7 +368,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }, 500)
   }
 
-  const selectCol = (lesson: LessonInfo) => { if (!isLocked && !inputBlocked && lesson.state !== 'cancelled') setSelCol(lessonKey(lesson)) }
+  const selectCol = (lesson: LessonInfo) => { if (!isLocked && !inputBlocked) setSelCol(lessonKey(lesson)) } // 休講の列も選べる（「休講を戻す」を出すため）
   const selectRow = (number: number) => { if (!isLocked && !inputBlocked) setSelRow(number) }
 
   const handlePointerUp = (number: number, lesson: LessonInfo) => {
@@ -404,7 +407,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
           disabled={isLocked || busy}
           className="bg-blue-600 text-white px-3 py-1.5 rounded text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {busy ? '追加中...' : '＋ 授業日追加'}
+          {adding ? '追加中...' : '＋ 授業日追加'}
         </button>
         <button onClick={exportCsv} className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-3 py-1.5 rounded text-sm">
           CSV出力
@@ -469,13 +472,6 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                             title="日付・時限を修正"
                           >
                             ✎
-                          </button>
-                          <button
-                            onClick={() => toggleCancelled(lesson)}
-                            disabled={busy}
-                            className="text-sm border border-gray-400 dark:border-gray-500 dark:text-gray-200 rounded px-2 py-1 disabled:opacity-40"
-                          >
-                            {lesson.state === 'cancelled' ? '戻す' : '休講'}
                           </button>
                           <button
                             onClick={() => deleteLesson(lesson)}
@@ -573,14 +569,25 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
               ? `${lessonLabel(selLesson)} ${selRow}番 ${data.students.find(s => s.number === selRow)?.name ?? ''}`
               : '生徒と授業日を選んでください'}
           </div>
-          {selLesson?.state === 'unrecorded' && (
-            <button
-              onClick={() => recordLesson(selLesson)}
-              disabled={inputBlocked}
-              className="w-full min-h-[64px] mb-2 rounded-lg bg-blue-600 text-white text-xl font-bold disabled:opacity-40 active:opacity-70"
-            >
-              この授業を記録（残りを出席に）
-            </button>
+          {selLesson && (
+            <div className="flex gap-2 mb-2">
+              {selLesson.state === 'unrecorded' && (
+                <button
+                  onClick={() => recordLesson(selLesson)}
+                  disabled={inputBlocked}
+                  className="flex-1 min-h-[64px] rounded-lg bg-blue-600 text-white text-xl font-bold disabled:opacity-40 active:opacity-70"
+                >
+                  この授業を記録（残りを出席に）
+                </button>
+              )}
+              <button
+                onClick={() => toggleCancelled(selLesson)}
+                disabled={inputBlocked}
+                className="min-h-[48px] px-4 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 text-base disabled:opacity-40 active:opacity-70 ml-auto self-end"
+              >
+                {selLesson.state === 'cancelled' ? '休講を戻す' : '休講にする'}
+              </button>
+            </div>
           )}
           <div className="grid grid-cols-7 gap-2">
             {STATUS_CYCLE.map(status => (
