@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { api } from '../gas/api'
-import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, SchoolClass } from '../types'
+import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, LessonInfo, SchoolClass } from '../types'
 import { RemainingLessons } from './RemainingLessons'
 import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, LESSON_NOT_FOUND, lessonKey, periodLabel, compareLessons } from '../types'
 import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
@@ -154,11 +154,50 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         if (!prev || prev.lessons.some(l => lessonKey(l) === lessonKey(added))) return prev
         const absent = new Set(added.absent)
         const column = Object.fromEntries(prev.students.map(s => [s.number, { status: (absent.has(s.number) ? 'absent' : 'present') as AttendanceStatus, note: '' }]))
-        const lesson = { date: added.date, period: added.period }
+        const lesson: LessonInfo = { date: added.date, period: added.period, state: 'recorded' }
         return { ...prev, lessons: [...prev.lessons, lesson], records: { ...prev.records, [lessonKey(lesson)]: column } }
       })
     } catch (e) {
       alert('授業日の追加に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // 未記録の授業日を記録済みにする。サーバがその時点の引き継ぎで空のセルを埋める（引き継ぎの生徒は欠席、ほかは出席）
+  const recordLesson = async (lesson: Lesson) => {
+    if (busy) return
+    startBusy()
+    try {
+      await flushOrThrow()
+      const { absent } = await api.recordLesson(classId, lesson)
+      const key = lessonKey(lesson)
+      const absentSet = new Set(absent)
+      setData(prev => {
+        if (!prev) return prev
+        const cells = { ...prev.records[key] }
+        prev.students.forEach(s => {
+          if (cells[s.number]?.status == null) cells[s.number] = { status: absentSet.has(s.number) ? 'absent' : 'present', note: cells[s.number]?.note ?? '' }
+        })
+        return { ...prev, lessons: prev.lessons.map(l => lessonKey(l) === key ? { ...l, state: 'recorded' } : l), records: { ...prev.records, [key]: cells } }
+      })
+    } catch (e) {
+      alert('授業日の記録に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // 休講にする／戻す。戻したときの状態（未記録か記録済みか）はサーバが決めるので読み直す
+  const toggleCancelled = async (lesson: LessonInfo) => {
+    if (busy) return
+    startBusy()
+    try {
+      await flushOrThrow()
+      await api.setLessonCancelled(classId, lesson, lesson.state !== 'cancelled')
+      await load()
+    } catch (e) {
+      alert('休講の切り替えに失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
       setBusy(false)
     }
@@ -184,8 +223,10 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }
   }
 
+  const isCancelled = (lesson: Lesson) => data?.lessons.find(l => lessonKey(l) === lessonKey(lesson))?.state === 'cancelled'
+
   const setStatus = (lesson: Lesson, number: number, status: AttendanceStatus) => {
-    if (!data || inputBlocked) return
+    if (!data || inputBlocked || isCancelled(lesson)) return
     const key = lessonKey(lesson)
     const existingNote = data.records[key]?.[number]?.note || ''
     setData(prev => {
@@ -199,7 +240,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   }
 
   const openNote = (number: number, lesson: Lesson) => {
-    if (inputBlocked) return
+    if (inputBlocked || isCancelled(lesson)) return
     setNoteText(data?.records[lessonKey(lesson)]?.[number]?.note || '')
     setNoteTarget({ number, lesson })
   }
@@ -223,6 +264,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     if (!data) return { total: 0, present: 0, absent: 0, late: 0, earlyLeave: 0, official: 0, suspensionMourning: 0, rate: 0 }
     let total = 0, present = 0, absent = 0, late = 0, earlyLeave = 0, official = 0, suspensionMourning = 0
     for (const lesson of data.lessons) {
+      if (lesson.state === 'cancelled') continue // 休講は集計に入れない
       const rec = data.records[lessonKey(lesson)]?.[number]
       if (!rec?.status) continue
       if (EXCLUDED_FROM_TOTAL.includes(rec.status)) {
@@ -271,7 +313,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       setData(prev => {
         if (!prev) return prev
         const { [lessonKey(from)]: moved, ...records } = prev.records
-        return { ...prev, lessons: prev.lessons.map(l => lessonKey(l) === lessonKey(from) ? to : l), records: { ...records, [lessonKey(to)]: moved } }
+        return { ...prev, lessons: prev.lessons.map(l => lessonKey(l) === lessonKey(from) ? { ...l, ...to } : l), records: { ...records, [lessonKey(to)]: moved } }
       })
       setEditingLesson(null)
     } catch (e) {
@@ -284,17 +326,19 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const selLesson = data?.lessons.find(l => lessonKey(l) === selCol) ?? null
   const sortedLessons = data ? [...data.lessons].sort(compareLessons) : []
   // 「12/2（水）3限」「12/2（水）時限？」
+  // 今日より前で未記録の授業日（今日の未記録は数えない）
+  const overdueCount = sortedLessons.filter(l => l.state === 'unrecorded' && l.date < todayYmd()).length
   const lessonLabel = (l: Lesson) => `${formatDate(l.date)}（${formatWeekday(l.date)}）${periodLabel(l.period)}`
 
   const exportCsv = () => {
     if (!data) return
     const BOM = '﻿'
-    const header = ['出席番号', '氏名', ...sortedLessons.map(lessonLabel), '出席', '欠課時数', '遅刻', '早退', '公欠', '出停忌引時数', '出席率']
+    const header = ['出席番号', '氏名', ...sortedLessons.map(l => lessonLabel(l) + (l.state === 'cancelled' ? '（休講）' : '')), '出席', '欠課時数', '遅刻', '早退', '公欠', '出停忌引時数', '出席率']
     const rows = data.students.map(s => {
       const stats = getStudentStats(s.number)
       const statuses = sortedLessons.map(l => {
         const rec = data.records[lessonKey(l)]?.[s.number]
-        return rec?.status ? STATUS_CONFIG[rec.status].symbol : ''
+        return l.state !== 'cancelled' && rec?.status ? STATUS_CONFIG[rec.status].symbol : ''
       })
       // 欠課時数 = 実欠席 + (遅刻+早退)を3回で1回換算した分
       const kaKaJisuu = stats.absent + Math.floor((stats.late + stats.earlyLeave) / 3)
@@ -313,24 +357,25 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
 
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const handlePointerDown = (number: number, lesson: Lesson) => {
-    if (isLocked || inputBlocked) return
+  const handlePointerDown = (number: number, lesson: LessonInfo) => {
+    if (isLocked || inputBlocked || lesson.state === 'cancelled') return
     longPressTimer.current = setTimeout(() => {
       openNote(number, lesson)
       longPressTimer.current = null
     }, 500)
   }
 
-  const selectCol = (key: string) => { if (!isLocked && !inputBlocked) setSelCol(key) }
+  const selectCol = (lesson: LessonInfo) => { if (!isLocked && !inputBlocked && lesson.state !== 'cancelled') setSelCol(lessonKey(lesson)) }
   const selectRow = (number: number) => { if (!isLocked && !inputBlocked) setSelRow(number) }
 
-  const handlePointerUp = (number: number, key: string) => {
+  const handlePointerUp = (number: number, lesson: LessonInfo) => {
+    const key = lessonKey(lesson)
     const wasShortPress = longPressTimer.current !== null
     if (longPressTimer.current) {
       clearTimeout(longPressTimer.current)
       longPressTimer.current = null
     }
-    if (isLocked || inputBlocked || !wasShortPress) return
+    if (isLocked || inputBlocked || !wasShortPress || lesson.state === 'cancelled') return
     setSelCol(key)
     setSelRow(number)
   }
@@ -349,8 +394,9 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   if (!data) return <div className="p-4 text-gray-400 text-center">読み込み中...</div>
 
   return (
-    <div className={`p-2 ${isLocked ? '' : 'pb-48'}`}>
+    <div className={`p-2 ${isLocked ? '' : 'pb-72'}`}>
       <RemainingLessons timetable={cls.timetable} gradeClass={cls.gradeClass} className="block mb-1" />
+      {overdueCount > 0 && <p className="text-lg font-bold text-red-600 dark:text-red-400 mb-1">未記録 {overdueCount}コマ</p>}
       {/* ツールバー */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
         <button
@@ -399,19 +445,21 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                   const key = lessonKey(lesson)
                   const weekday = formatWeekday(lesson.date)
                   const isWeekend = weekday === '土' || weekday === '日'
+                  const overdue = lesson.state === 'unrecorded' && lesson.date < todayYmd()
                   return (
                     <th key={key} className="border-b border-r border-gray-400 dark:border-gray-700 px-1 py-1 text-center min-w-[44px]" style={selCol === key ? SEL_BG : undefined}>
                       <div
-                        className={`text-xs ${isLocked ? '' : 'cursor-pointer'}`}
-                        onClick={() => selectCol(key)}
+                        className={`text-xs ${isLocked ? '' : 'cursor-pointer'} ${overdue ? 'bg-red-600 text-white rounded' : ''}`}
+                        onClick={() => selectCol(lesson)}
                       >
                         <div>{formatDate(lesson.date)}</div>
-                        <div className={isWeekend ? 'text-red-500' : 'text-gray-500 dark:text-gray-400'}>
+                        <div className={overdue ? '' : isWeekend ? 'text-red-500' : 'text-gray-500 dark:text-gray-400'}>
                           {weekday}
                         </div>
-                        <div className={lesson.period === null ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400'}>
+                        <div className={overdue ? '' : lesson.period === null ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400'}>
                           {periodLabel(lesson.period)}
                         </div>
+                        {lesson.state === 'cancelled' && <div className="text-sm font-bold text-gray-700 dark:text-gray-200">休講</div>}
                       </div>
                       {!isLocked && (
                         <div className="flex justify-center gap-2">
@@ -421,6 +469,13 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                             title="日付・時限を修正"
                           >
                             ✎
+                          </button>
+                          <button
+                            onClick={() => toggleCancelled(lesson)}
+                            disabled={busy}
+                            className="text-sm border border-gray-400 dark:border-gray-500 dark:text-gray-200 rounded px-2 py-1 disabled:opacity-40"
+                          >
+                            {lesson.state === 'cancelled' ? '戻す' : '休講'}
                           </button>
                           <button
                             onClick={() => deleteLesson(lesson)}
@@ -469,14 +524,18 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                     {sortedLessons.map(lesson => {
                       const key = lessonKey(lesson)
                       const rec = data.records[key]?.[s.number]
-                      const config = rec?.status ? STATUS_CONFIG[rec.status] : null
+                      const cancelled = lesson.state === 'cancelled'
+                      // 未記録の授業日で先生がまだ値を入れていないセルは、出席（引き継ぎの生徒は欠席）を薄く表示する。集計には入れない
+                      const faint = lesson.state === 'unrecorded' && !rec?.status
+                      const shown = cancelled ? null : rec?.status ?? (faint ? (data.inherited[key]?.includes(s.number) ? 'absent' : 'present') : null)
+                      const config = shown ? STATUS_CONFIG[shown] : null
                       return (
                         <td
                           key={key}
-                          className={`border-b border-r ${zoneBBorder} text-center select-none ${isLocked ? '' : 'cursor-pointer'} ${config?.color || ''} `}
+                          className={`border-b border-r ${zoneBBorder} text-center select-none ${isLocked || cancelled ? '' : 'cursor-pointer'} ${cancelled ? 'bg-gray-200 dark:bg-gray-600' : config?.color || ''} ${faint ? 'opacity-40' : ''} `}
                           style={{ minWidth: 44, minHeight: 36, ...zoneBSep, ...(selCol === key && selRow === s.number ? SEL_CELL : rec?.note ? NOTE_CELL : null) }}
                           onPointerDown={() => handlePointerDown(s.number, lesson)}
-                          onPointerUp={() => handlePointerUp(s.number, key)}
+                          onPointerUp={() => handlePointerUp(s.number, lesson)}
                           onPointerCancel={() => { if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null } }}
                         >
                           <span className="text-base font-medium">{config?.symbol || ''}</span>
@@ -514,6 +573,15 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
               ? `${lessonLabel(selLesson)} ${selRow}番 ${data.students.find(s => s.number === selRow)?.name ?? ''}`
               : '生徒と授業日を選んでください'}
           </div>
+          {selLesson?.state === 'unrecorded' && (
+            <button
+              onClick={() => recordLesson(selLesson)}
+              disabled={inputBlocked}
+              className="w-full min-h-[64px] mb-2 rounded-lg bg-blue-600 text-white text-xl font-bold disabled:opacity-40 active:opacity-70"
+            >
+              この授業を記録（残りを出席に）
+            </button>
+          )}
           <div className="grid grid-cols-7 gap-2">
             {STATUS_CYCLE.map(status => (
               <button

@@ -28,6 +28,10 @@ export interface Lesson {
   period: number | null
 }
 
+// 授業日の状態。recorded=記録済み、unrecorded=自動作成されたまま先生が「記録」していない、cancelled=休講
+export type LessonState = 'recorded' | 'unrecorded' | 'cancelled'
+export interface LessonInfo extends Lesson { state: LessonState }
+
 // records / 編集のキー。Code.gs の lessonKey_ と同じ形にする
 export const lessonKey = (l: Lesson) => `${l.date}#${l.period ?? ''}`
 
@@ -47,7 +51,8 @@ export interface AttendanceCell {
 export interface AttendanceData {
   classId: string
   students: Student[]
-  lessons: Lesson[]
+  lessons: LessonInfo[]
+  inherited: Record<string, number[]> // 未記録の授業日の lessonKey -> 引き継ぎで欠席になる出席番号（薄い表示用）
   records: Record<string, Record<number, AttendanceCell>> // lessonKey -> 出席番号 -> cell
 }
 

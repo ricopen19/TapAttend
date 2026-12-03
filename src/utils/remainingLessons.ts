@@ -4,10 +4,11 @@
 export const DAYS = ['月', '火', '水', '木', '金', '土'] as const
 export const PERIODS = [1, 2, 3, 4, 5, 6, 7] as const
 
-export interface Exam { name: string; start: string; grades: number[] }
+export interface Exam { name: string; start: string; end: string; grades: number[] } // end は初日と同じなら1日の試験
 export interface Closure { name: string; start: string; end: string }
 export interface Holiday { date: string; name: string }
-export interface Schedule { exams: Exam[]; closures: Closure[]; holidays: Holiday[] }
+export interface Term { name: string; start: string; end: string }
+export interface Schedule { exams: Exam[]; closures: Closure[]; holidays: Holiday[]; terms: Term[] }
 
 // 数えた授業日（日付＋時限）と、時間割上は授業があるのに数えなかった日（祝日は1日、休業期間は1期間で1件）。
 export interface CountedLesson { date: string; period: number }
@@ -15,6 +16,7 @@ export interface SkippedDay { reason: 'holiday' | 'closure'; start: string; end:
 
 export type RemainingLessons =
   | { kind: 'unset' }
+  | { kind: 'noTerms' } // 「学期」タブが空
   | { kind: 'none' }
   | { kind: 'ok'; count: number; examName: string; lessons: CountedLesson[]; skipped: SkippedDay[] }
 
@@ -26,11 +28,43 @@ export function parseTimetable(s: string): string[] {
 const toUtc = (ymd: string) => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))
 const DAY_MS = 86400000
 
+// 授業日の自動作成（Code.gs の lessonsToCreate_）と同じ規則。この関数を変えたら Code.gs も変えること
+// （scripts/groupSheet.check.mjs が同じ入力で両方の結果を突き合わせる）。
+// 授業のある日なら null。無いなら理由（closure / holiday だけは内訳に出すので中身も返す）。
+type DayOff = { reason: 'silent' } | { reason: 'closure'; closure: Closure } | { reason: 'holiday'; name: string }
+
+function dayOff(ymd: string, grade: number, schedule: Schedule, holidays: Map<string, string>): DayOff | null {
+  if (!schedule.terms.some(t => t.start <= ymd && ymd <= t.end)) return { reason: 'silent' }
+  if (schedule.exams.some(e => e.grades.includes(grade) && e.start <= ymd && ymd <= e.end)) return { reason: 'silent' }
+  // 休業期間が先。期間の中の祝日は休業期間の行だけにする
+  const closure = schedule.closures.find(c => c.start <= ymd && ymd <= c.end)
+  if (closure) return { reason: 'closure', closure }
+  const holiday = holidays.get(ymd)
+  return holiday === undefined ? null : { reason: 'holiday', name: holiday }
+}
+
+const periodsByDay = (slots: string[]) => DAYS.map(d => slots.filter(s => s[0] === d).map(s => +s[1]).sort((a, b) => a - b)) // 月=0 … 土=5
+
+// from〜to（両端を含む）の、時間割どおりに授業日を作る日付と時限。日曜・時間割にない曜日・学期の外・祝日・休業期間・試験期間は作らない。
+export function lessonsToCreate(timetable: string, grade: number, from: string, to: string, schedule: Schedule): CountedLesson[] {
+  const byDay = periodsByDay(parseTimetable(timetable))
+  const holidays = new Map(schedule.holidays.map(h => [h.date, h.name]))
+  const out: CountedLesson[] = []
+  for (let t = toUtc(from); t <= toUtc(to); t += DAY_MS) {
+    const dow = new Date(t).getUTCDay() // 日=0
+    if (dow === 0 || byDay[dow - 1].length === 0) continue
+    const ymd = new Date(t).toISOString().slice(0, 10)
+    if (dayOff(ymd, grade, schedule, holidays) === null) byDay[dow - 1].forEach(period => out.push({ date: ymd, period }))
+  }
+  return out
+}
+
 export function remainingLessons(
   timetable: string, grade: number, today: string, schedule: Schedule,
 ): RemainingLessons {
   const slots = parseTimetable(timetable)
   if (slots.length === 0) return { kind: 'unset' }
+  if (schedule.terms.length === 0) return { kind: 'noTerms' }
 
   // yyyy-MM-dd は辞書順＝日付順
   const exam = schedule.exams
@@ -38,7 +72,7 @@ export function remainingLessons(
     .sort((a, b) => (a.start < b.start ? -1 : 1))[0]
   if (!exam) return { kind: 'none' }
 
-  const periodsByDay = DAYS.map(d => slots.filter(s => s[0] === d).map(s => +s[1]).sort((a, b) => a - b)) // 月=0 … 土=5
+  const byDay = periodsByDay(slots)
   const holidays = new Map(schedule.holidays.map(h => [h.date, h.name]))
   const lessons: CountedLesson[] = []
   const skipped: SkippedDay[] = []
@@ -47,19 +81,15 @@ export function remainingLessons(
   for (let t = toUtc(today); t < toUtc(exam.start); t += DAY_MS) {
     const ymd = new Date(t).toISOString().slice(0, 10)
     const dow = new Date(t).getUTCDay() // 日=0
-    if (dow === 0 || periodsByDay[dow - 1].length === 0) continue
-    // 休業期間が先。期間の中の祝日は休業期間の行だけにする
-    const closure = schedule.closures.find(c => c.start <= ymd && ymd <= c.end)
-    if (closure) {
-      skippedClosures.add(closure)
-      continue
+    if (dow === 0 || byDay[dow - 1].length === 0) continue
+    const off = dayOff(ymd, grade, schedule, holidays)
+    if (off === null) {
+      for (const period of byDay[dow - 1]) lessons.push({ date: ymd, period })
+    } else if (off.reason === 'closure') {
+      skippedClosures.add(off.closure)
+    } else if (off.reason === 'holiday') {
+      skipped.push({ reason: 'holiday', start: ymd, end: ymd, name: off.name })
     }
-    const holiday = holidays.get(ymd)
-    if (holiday !== undefined) {
-      skipped.push({ reason: 'holiday', start: ymd, end: ymd, name: holiday })
-      continue
-    }
-    for (const period of periodsByDay[dow - 1]) lessons.push({ date: ymd, period })
   }
   // 休業期間は、今日〜試験前日に収まる部分を1行にする
   for (const c of skippedClosures) {
@@ -83,6 +113,7 @@ export function formatSkipped(s: SkippedDay): string {
 
 export function formatRemaining(r: RemainingLessons): string | null {
   if (r.kind === 'unset') return '時間割未設定'
+  if (r.kind === 'noTerms') return '学期が未登録'
   if (r.kind === 'none') return null
   return `${r.examName}まで あと${r.count}回`
 }
