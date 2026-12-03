@@ -6,16 +6,19 @@
 // - 司令塔スプレッドシート（ATTENDANCE_SPREADSHEET_ID）: 初回アクセス時に「TapAttend出欠データ」の
 //   名前で自動作成される索引ファイル。作成後にリネームしてよく、本番では「TapAttend設定シート」に
 //   改名済み（コードはIDで開くのでファイル名には依存しない）。ATTENDANCE_FOLDER_NAME のフォルダとは別物。
-//   - 「クラス一覧」タブ: 学年組, 教科名, 組スプレッドシートID, タブ名, 表示順, 作成日時, 担当教員, 時間割（`月1,水3` 形式）
-//   - 「試験」タブ: 名称, 初日, 1年, 2年, 3年（チェックボックス）。「休業期間」タブ: 名称, 開始日, 終了日。管理者が直接書く（T39）
+//   - 「クラス一覧」タブ: 学年組, 教科名, 組スプレッドシートID, タブ名, 表示順, 作成日時, 担当教員, 時間割（`月1,水3` 形式）,
+//     授業日作成済み（`yyyy-MM-dd`。授業日を自動作成した最後の日。T41b）
+//   - 「試験」タブ: 名称, 初日, 1年, 2年, 3年（チェックボックス）, 最終日（空なら初日だけ）。「休業期間」タブ: 名称, 開始日, 終了日。
+//     「学期」タブ: 名称, 開始日, 終了日。管理者が直接書く（T39, T41b）
 //   - 「設定」タブ: 学年, スプレッドシートID（名簿マスタの参照先。年度更新時はここを書き換える）
 // - 組ごとの出欠データ（`${年度}_${学年組}_出欠席データ`、ATTENDANCE_FOLDER_NAME フォルダ配下に自動作成）:
 //   「出席簿」タブ1枚が学年組出席簿（出欠データの正本）。見出し5行（日付 / 時限 / 科目 / クラスID / 状態）、
 //   6行目から生徒（A列=出席番号, B列=氏名）、C列以降=授業日の列（1列=1クラスの1授業日、日付＋時限）。
-//   セルの値=出欠記号、セルのノート=その日の備考。見出しはすべて書式なしテキスト。「状態」行は T41b 用で今は空。
+//   セルの値=出欠記号、セルのノート=その日の備考。見出しはすべて書式なしテキスト。
+//   「状態」行: 空=記録済み、`未記録`（自動作成した授業日。先生が「記録」で確定させる）、`休講`。
 //   番号・氏名はクラス作成時と「名簿を再取り込み」（syncRoster）のときだけ名簿マスタから取り込む（学年組の全クラスに効く）。
 //   1つのスプレッドシートが学年組全体×1年分に膨れ上がらないよう、学年組単位でファイルを分けている。
-//   T41a 以前は教科ごとのタブ（`教科名_担当者名`）だった。移行後は「旧_」付きで残る（migrateToGroupSheetForReal）。
+//   T41a 以前の教科ごとのタブ（`教科名_担当者名`）は「旧_」付きで残っている（移行は本番で完了済み。移行コードは T41b で削除）。
 //
 // クラスの id はクライアントに対しては `${組スプレッドシートID}:${タブ名}` という不透明な文字列として渡す。
 // 学年組のリネームは非対応（別ファイルへの移動が必要になるため）。クラスを削除して作り直してもらう。
@@ -26,12 +29,11 @@ const CLASS_LIST_SHEET = 'クラス一覧'
 const SETTINGS_SHEET = '設定'
 const EXAM_SHEET = '試験'
 const CLOSURE_SHEET = '休業期間'
+const TERM_SHEET = '学期'
 const HOLIDAY_CALENDAR_ID = 'ja.japanese#holiday@group.v.calendar.google.com'
 const ATTENDANCE_FOLDER_NAME = 'TapAttend出欠データ'
 const CLASS_ID_SEP = ':'
 const ATTENDANCE_SHEET = '出席簿'
-const BUILDING_SHEET = '出席簿_作成中' // 移行中の組み立て用。照合に通ってから「出席簿」に改名する
-const OLD_TAB_PREFIX = '旧_'
 const HEADER_LABELS = ['日付', '時限', '科目', 'クラスID', '状態']
 const HEADER_ROWS = HEADER_LABELS.length
 const FIRST_LESSON_COL = 3
@@ -67,27 +69,54 @@ function lessonKey_(date, period) {
   return date + '#' + (period === null ? '' : period)
 }
 
-// 移行の時限の割り当て: その曜日の時間割のコマが1つならその時限、0個・2個以上なら null（時限未設定）
-function assignPeriod_(timetable, ymd) {
-  const [y, m, d] = ymd.split('-').map(Number)
-  const day = '日月火水木金土'[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]
-  const periods = new Set(String(timetable || '').split(',').map(x => x.trim())
-    .filter(x => /^[月火水木金土][1-7]$/.test(x) && x[0] === day).map(x => Number(x[1])))
-  return periods.size === 1 ? [...periods][0] : null
+// 引き継ぎ: 生徒（行）ごとに、同じ日で新しい授業日より前の時限の列（どのクラスでもよい）のうち、その生徒のセルに
+// 値が入っている最も遅い時限を探し、そこが欠席なら引き継ぐ（同じ時限に複数列あればどれか1本で欠席なら欠席）。
+// 休講の列と時限未設定の列は元にしない。未記録の列でも、先生が値を入れたセルは元になる（空のセルは何もないものとして飛ばす）。
+// columns: [{ date, period, state?, values }]（values は生徒の行ごとの出欠記号）。戻り値は行の添字（昇順）。
+function inheritedAbsentRows_(columns, date, period) {
+  const before = columns.filter(c => c.date === date && c.period !== null && c.period < period && c.state !== 'cancelled')
+  const rows = []
+  for (let i = 0; i < Math.max(0, ...before.map(c => c.values.length)); i++) {
+    const filled = before.filter(c => c.values[i] !== '')
+    if (filled.length === 0) continue
+    const latest = Math.max(...filled.map(c => c.period))
+    if (filled.some(c => c.period === latest && c.values[i] === STATUS_TO_SYMBOL.absent)) rows.push(i)
+  }
+  return rows
 }
 
-// 引き継ぎ: 同じ日で、新しい授業日より前の時限のうち最も遅い時限の列（どのクラスでもよい。同じ時限に複数列あれば
-// どれか1本で欠席なら欠席）で欠席の行を返す。時限未設定の列は元にしない。
-// columns: [{ date, period, values }]（values は生徒の行ごとの出欠記号）。戻り値は行の添字（昇順）。
-function inheritedAbsentRows_(columns, date, period) {
-  const before = columns.filter(c => c.date === date && c.period !== null && c.period < period)
-  if (before.length === 0) return []
-  const latest = Math.max(...before.map(c => c.period))
-  const rows = new Set()
-  before.filter(c => c.period === latest).forEach(c => {
-    c.values.forEach((v, i) => { if (v === STATUS_TO_SYMBOL.absent) rows.add(i) })
-  })
-  return [...rows].sort((a, b) => a - b)
+// 授業日の状態（出席簿の見出し5行目）。空=記録済み。クライアントには recorded / unrecorded / cancelled で渡す
+// 休講は、休講にする前の状態を残す（戻すときに元の状態へ戻すため）: 記録済みから `休講`、未記録から `休講:未記録`
+const STATE_UNRECORDED = '未記録'
+const STATE_CANCELLED = '休講'
+const STATE_CANCELLED_UNRECORDED = '休講:未記録'
+function lessonState_(raw) {
+  return raw === STATE_UNRECORDED ? 'unrecorded' : raw === STATE_CANCELLED || raw === STATE_CANCELLED_UNRECORDED ? 'cancelled' : 'recorded'
+}
+
+// 授業日の自動作成（T41b）。from〜to（両端を含む）に作る授業日 [{ date, period }]。
+// 残り授業回数（src/utils/remainingLessons.ts の lessonsToCreate）と同じ規則。変えたら両方そろえる
+// （scripts/groupSheet.check.mjs が同じ入力で突き合わせる）。
+// 作らない日: 日曜、時間割にない曜日、学期の外（学期が空なら全部）、その学年が対象の試験の初日〜最終日、休業期間、祝日。
+// schedule: { exams: [{ start, end, grades }], closures: [{ start, end }], holidays: [{ date }], terms: [{ start, end }] }
+function lessonsToCreate_(timetable, grade, from, to, schedule) {
+  const slots = [...new Set(String(timetable || '').split(',').map(x => x.trim()).filter(x => /^[月火水木金土][1-7]$/.test(x)))]
+  const parse = ymd => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))
+  const inRange = (ymd, r) => r.start <= ymd && ymd <= r.end
+  const out = []
+  for (let t = parse(from); t <= parse(to); t += 86400000) {
+    const dow = new Date(t).getUTCDay() // 日=0
+    if (dow === 0) continue
+    const periods = slots.filter(x => x[0] === '日月火水木金土'[dow]).map(x => Number(x[1])).sort((a, b) => a - b)
+    if (periods.length === 0) continue
+    const ymd = new Date(t).toISOString().slice(0, 10)
+    if (!schedule.terms.some(r => inRange(ymd, r))) continue
+    if (schedule.exams.some(e => e.grades.includes(grade) && inRange(ymd, e))) continue
+    if (schedule.closures.some(r => inRange(ymd, r))) continue
+    if (schedule.holidays.some(h => h.date === ymd)) continue
+    periods.forEach(period => out.push({ date: ymd, period }))
+  }
+  return out
 }
 
 // クラス作成/削除や出欠の書き込みが複数教員から同時に来た場合の競合を防ぐ
@@ -99,7 +128,11 @@ function withLock_(fn) {
   try {
     return fn()
   } finally {
-    lock.releaseLock()
+    try {
+      SpreadsheetApp.flush() // 書き込みを確定してから手放す（次の呼び出しが古い内容を読まないように）
+    } finally {
+      lock.releaseLock()
+    }
   }
 }
 
@@ -178,7 +211,7 @@ function getAttendanceSs_() {
   props.setProperty('ATTENDANCE_SS_IN_FOLDER', '1')
   const sheet = ss.getSheets()[0]
   sheet.setName(CLASS_LIST_SHEET)
-  sheet.getRange(1, 1, 1, 8).setValues([['学年組', '教科名', '組スプレッドシートID', 'タブ名', '表示順', '作成日時', '担当教員', '時間割']])
+  sheet.getRange(1, 1, 1, 9).setValues([['学年組', '教科名', '組スプレッドシートID', 'タブ名', '表示順', '作成日時', '担当教員', '時間割', '授業日作成済み']])
   attendanceSs_ = ss
   getSettingsSheet_()
   return ss
@@ -277,12 +310,18 @@ function getRoster(gradeClass) {
     .map(row => ({ number: row[0], name: row[2] }))
 }
 
+// 「授業日作成済み」のセル。yyyy-MM-dd でなければ空（そのクラスは今日の分だけ作る）
+function createdThrough_(v) {
+  const ymd = v === '' ? '' : headerDate_(v)
+  return /^\d{4}-\d{2}-\d{2}$/.test(ymd) ? ymd : ''
+}
+
 function listClasses() {
   const ss = getAttendanceSs_()
   const sheet = ss.getSheetByName(CLASS_LIST_SHEET)
   const lastRow = sheet.getLastRow()
   if (lastRow < 2) return []
-  const values = sheet.getRange(2, 1, lastRow - 1, 8).getValues()
+  const values = sheet.getRange(2, 1, lastRow - 1, LESSONS_CREATED_COL).getValues()
   // 日付に化けた値を返すと google.script.run が応答しなくなるため、黙って固まらず原因を伝える
   values.forEach((row, i) => {
     if ([row[0], row[1], row[3]].some(v => v instanceof Date)) {
@@ -299,6 +338,7 @@ function listClasses() {
       sortOrder: row[4],
       createdAt: row[5],
       timetable: String(row[7] || ''),
+      lessonsCreatedThrough: createdThrough_(row[LESSONS_CREATED_COL - 1]),
     }))
     .sort((a, b) => a.sortOrder - b.sortOrder)
 }
@@ -336,7 +376,7 @@ function createClass(gradeClass, subject, teacher) {
     newRow.setNumberFormats([['@', '@', '@', '@', 'General', '@', '@']])
     newRow.setValues([[gradeClass, subject, groupSsId, tabName, sortOrder, createdAt, teacherName]])
 
-    return { id, gradeClass, subject, teacher: teacherName, sortOrder, createdAt, timetable: '' }
+    return { id, gradeClass, subject, teacher: teacherName, sortOrder, createdAt, timetable: '', lessonsCreatedThrough: '' }
   })
 }
 
@@ -375,6 +415,7 @@ function renameClass(id, gradeClass, subject, teacher) {
 // 時間割（T39）: `月1,水3` 形式。曜日は月〜土、時限は1〜7。空文字＝未設定。
 const TIMETABLE_PATTERN = /^([月火水木金土][1-7])(,[月火水木金土][1-7])*$/
 const TIMETABLE_COL = 8
+const LESSONS_CREATED_COL = 9 // 授業日を自動作成した最後の日（T41b）
 
 // 変わった複数クラスを1回の呼び出しで保存する（T46）。changes: [{ id, timetable }]。
 // 形式の検査と行の存在確認を先に全部済ませ、1件でも不正なら何も書かない。
@@ -409,6 +450,7 @@ function getSchedule() {
     exams: readExams_(),
     closures: readClosures_(),
     holidays: getHolidays_(),
+    terms: readTerms_(),
   }
 }
 
@@ -431,6 +473,10 @@ function readAdminSheet_(name, headers, onCreate, parseRow) {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers])
     onCreate(sheet)
   }
+  // 後から足した列（試験の「最終日」）の見出しが無い既存のタブを直す
+  const head = sheet.getRange(1, 1, 1, headers.length)
+  const have = head.getValues()[0]
+  if (have.some((v, i) => v === '' && headers[i] !== '')) head.setValues([have.map((v, i) => (v === '' ? headers[i] : v))])
   const lastRow = sheet.getLastRow()
   if (lastRow < 2) return []
   const out = []
@@ -444,15 +490,29 @@ function readAdminSheet_(name, headers, onCreate, parseRow) {
 }
 
 function readExams_() {
-  return readAdminSheet_(EXAM_SHEET, ['名称', '初日', '1年', '2年', '3年'],
+  return readAdminSheet_(EXAM_SHEET, ['名称', '初日', '1年', '2年', '3年', '最終日'],
     sheet => {
       sheet.getRange(2, 3, 100, 3).insertCheckboxes()
       sheet.getRange(2, 2, 100, 1).setNumberFormat('yyyy-mm-dd')
+      sheet.getRange(2, 6, 100, 1).setNumberFormat('yyyy-mm-dd')
     },
     row => {
       const start = toYmd_(row[1])
       if (!start) return null
-      return { name: String(row[0]), start, grades: [1, 2, 3].filter(g => row[1 + g] === true) }
+      // 最終日が空・日付でない・初日より前なら初日だけの1日の試験とみなす
+      const end = row[5] === '' ? null : toYmd_(row[5])
+      return { name: String(row[0]), start, end: end && end >= start ? end : start, grades: [1, 2, 3].filter(g => row[1 + g] === true) }
+    })
+}
+
+function readTerms_() {
+  return readAdminSheet_(TERM_SHEET, ['名称', '開始日', '終了日'],
+    sheet => sheet.getRange(2, 2, 100, 2).setNumberFormat('yyyy-mm-dd'),
+    row => {
+      const start = toYmd_(row[1])
+      const end = toYmd_(row[2])
+      if (!start || !end || end < start) return null
+      return { name: String(row[0]), start, end }
     })
 }
 
@@ -524,7 +584,7 @@ function getClassInfo_(id) {
 function getGroupSheet_(groupSsId) {
   const sheet = openGroupSs_(groupSsId).getSheetByName(ATTENDANCE_SHEET)
   if (!sheet) {
-    throw new Error('この学年組はまだ学年組出席簿に移行されていません。管理者が migrateToGroupSheetForReal を実行する必要があります。')
+    throw new Error('この学年組はまだ学年組出席簿に移行されていません。管理者に連絡してください。')
   }
   return sheet
 }
@@ -556,7 +616,7 @@ function headerDate_(v) {
 // students[].index と columns[].values/notes の添字は、見出し5行を除いた行（0始まり）で揃っている。
 function readGroupSheet_(sheet, withNotes) {
   const width = Math.max(sheet.getLastColumn(), FIRST_LESSON_COL - 1)
-  const rows = sheet.getRange(1, 1, Math.max(sheet.getLastRow(), HEADER_ROWS), width).getValues()
+  const rows = sheet.getRange(1, 1, Math.max(sheet.getLastRow(), HEADER_ROWS), width).getValues() // 見出しは5行（状態は rows[4]）
   const body = rows.slice(HEADER_ROWS)
   const notes = withNotes && body.length > 0 ? sheet.getRange(HEADER_ROWS + 1, 1, body.length, width).getNotes() : null
   const students = []
@@ -573,6 +633,8 @@ function readGroupSheet_(sheet, withNotes) {
       period: rows[1][c] === '' ? null : Number(rows[1][c]),
       subject: String(rows[2][c]),
       classId: String(rows[3][c]),
+      stateRaw: String(rows[4][c]).trim(),
+      state: lessonState_(String(rows[4][c]).trim()),
       values: body.map(r => String(r[c])),
       notes: notes ? notes.map(r => r[c]) : null,
     })
@@ -582,6 +644,8 @@ function readGroupSheet_(sheet, withNotes) {
 
 // クライアント（src/types の LESSON_NOT_FOUND）がこの文言で再送の要否を見分ける。同じ文字列にしておくこと
 const LESSON_NOT_FOUND = '授業日が見つかりません。画面を開き直してください。'
+// 授業日の状態が他の端末で変わっていた（記録済み・休講の授業日を記録する、休講の列へ書き込む）。同じく src/types の LESSON_STATE_CHANGED と同じ文字列にすること
+const LESSON_STATE_CHANGED = '授業日の状態が他の端末で変わりました。画面を開き直してください。'
 
 function findLessonCol_(columns, id, date, period) {
   const p = period === null || period === undefined || period === '' ? null : Number(period)
@@ -620,10 +684,70 @@ function getStudents(id) {
   return students.map(s => ({ number: s.number, name: s.name }))
 }
 
+const todayTokyo_ = () => Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd')
+
+// 祝日 [{ date, name }]。今日以降は getHolidays_（キャッシュ付き）、過去の日（前回から日が空いたとき）はカレンダーを直接読む
+function holidaysBetween_(from, to) {
+  if (from >= todayTokyo_()) return getHolidays_().filter(h => h.date >= from && h.date <= to)
+  const tz = Session.getScriptTimeZone()
+  const calendar = CalendarApp.getCalendarById(HOLIDAY_CALENDAR_ID) || CalendarApp.subscribeToCalendar(HOLIDAY_CALENDAR_ID)
+  const end = new Date(new Date(to + 'T00:00:00+09:00').getTime() + 86400000)
+  return calendar.getEvents(new Date(from + 'T00:00:00+09:00'), end).filter(isPublicHoliday_)
+    .map(e => ({ date: Utilities.formatDate(e.getAllDayStartDate(), tz, 'yyyy-MM-dd'), name: e.getTitle() }))
+    .filter(h => h.date >= from && h.date <= to)
+}
+
+const addDays_ = (ymd, n) => new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10)) + n * 86400000).toISOString().slice(0, 10)
+
+const hasTimetable_ = info => info.timetable.trim() !== ''
+
+// 前回作った日の翌日〜今日の授業日を、時間割から空（未記録）で作る（T41b）。呼び出し側が withLock_ の中で呼ぶ。
+// 学期が空・時間割が空のときは何も作らず、作成済みの日も進めない（書き忘れを直したら、そこから作る）。
+function createDueLessons_(id, today) {
+  const info = getClassInfo_(id)
+  const row = findClassRow_(id)
+  if (!row || info.lessonsCreatedThrough === today || !hasTimetable_(info)) return
+  const terms = readTerms_()
+  if (terms.length === 0) return
+  const from = info.lessonsCreatedThrough ? addDays_(info.lessonsCreatedThrough, 1) : today // 初めて開くクラスは今日の分だけ
+  if (from <= today) {
+    const schedule = { exams: readExams_(), closures: readClosures_(), holidays: holidaysBetween_(from, today), terms }
+    const due = lessonsToCreate_(info.timetable, Number(gradeOf_(info.gradeClass)), from, today, schedule)
+    const sheet = getClassSheet_(id)
+    const { columns, bodyRows } = readGroupSheet_(sheet, false)
+    const fresh = due.filter(l => !findLessonCol_(columns, id, l.date, l.period))
+    if (fresh.length > 0) {
+      const start = Math.max(sheet.getLastColumn(), FIRST_LESSON_COL - 1) + 1
+      ensureSize_(sheet, HEADER_ROWS + bodyRows, start + fresh.length - 1)
+      const range = sheet.getRange(1, start, HEADER_ROWS, fresh.length)
+      range.setNumberFormat('@')
+      range.setValues([0, 1, 2, 3, 4].map(r => fresh.map(l => [l.date, String(l.period), info.subject, id, STATE_UNRECORDED][r])))
+    }
+  }
+  const header = row.listSheet.getRange(1, LESSONS_CREATED_COL)
+  if (!header.getValue()) header.setValue('授業日作成済み') // この列より前に作られた司令塔の自己修復
+  const cell = row.listSheet.getRange(row.rowIndex, LESSONS_CREATED_COL)
+  cell.setNumberFormat('@')
+  cell.setValue(today)
+}
+
+// 返す lessons[].state は recorded / unrecorded / cancelled。inherited は未記録の授業日ごとの「引き継ぎで欠席になる出席番号」
+// （クライアントは他クラスの列を持たないのでサーバが返す）。授業日の自動作成もここで行うが、失敗しても出席簿は開けるようにする。
 function getAttendanceData(id) {
+  const today = todayTokyo_()
+  try {
+    const info = getClassInfo_(id)
+    // ロックを取るのは、作る見込みがあるときだけ（学期か時間割が空なら取らない）
+    if (info.lessonsCreatedThrough !== today && hasTimetable_(info) && readTerms_().length > 0) {
+      withLock_(() => createDueLessons_(id, today))
+    }
+  } catch (e) {
+    console.error('授業日の自動作成に失敗しました（出席簿はそのまま返します）: ' + e)
+  }
   const { students, columns } = readGroupSheet_(getClassSheet_(id), true)
   const mine = columns.filter(c => c.classId === id)
   const records = {}
+  const inherited = {}
   mine.forEach(c => {
     const cells = {}
     // 未記録（空）で備考もないセルは含めない。備考だけあるセルは status が null（クライアントは空白で表し、集計に入れない）
@@ -633,13 +757,51 @@ function getAttendanceData(id) {
       if (status !== null || note !== '') cells[s.number] = { status, note }
     })
     records[lessonKey_(c.date, c.period)] = cells
+    if (c.state === 'unrecorded' && c.period !== null) {
+      const rows = new Set(inheritedAbsentRows_(columns, c.date, c.period))
+      inherited[lessonKey_(c.date, c.period)] = students.filter(s => rows.has(s.index)).map(s => s.number)
+    }
   })
   return {
     classId: id,
     students: students.map(s => ({ number: s.number, name: s.name })),
-    lessons: mine.map(c => ({ date: c.date, period: c.period })),
+    lessons: mine.map(c => ({ date: c.date, period: c.period, state: c.state })),
     records,
+    inherited,
   }
+}
+
+// 未記録の授業日を記録済みにする。その時点の引き継ぎを反映して空のセルを埋める（引き継ぎの生徒は欠席、ほかは出席）。
+// 先生が付けた値のあるセルはそのまま残す。未記録でなければ（他の端末で記録・休講にされた）エラー。クライアントは読み直す。
+function recordLesson(id, date, period) {
+  withLock_(() => {
+    const sheet = getClassSheet_(id)
+    const { students, columns } = readGroupSheet_(sheet, false)
+    const col = findLessonCol_(columns, id, date, period)
+    if (!col) throw new Error(LESSON_NOT_FOUND)
+    if (col.state !== 'unrecorded') throw new Error(LESSON_STATE_CHANGED)
+    const absentRows = new Set(col.period === null ? [] : inheritedAbsentRows_(columns, col.date, col.period))
+    if (col.values.length > 0) {
+      const isStudent = new Set(students.map(s => s.index))
+      const cells = col.values.map((v, i) => [v === '' && isStudent.has(i) ? (absentRows.has(i) ? STATUS_TO_SYMBOL.absent : STATUS_TO_SYMBOL.present) : v])
+      sheet.getRange(HEADER_ROWS + 1, col.col, cells.length, 1).setValues(cells)
+    }
+    sheet.getRange(HEADER_ROWS, col.col).setValue('') // 状態 → 記録済み（最後に書く。途中で失敗したらもう一度記録できる）
+  })
+}
+
+// 休講にする／戻す。休講にする前の状態を状態の値に残し、戻すときはそれに戻す。すでにその状態なら何もしない
+function setLessonCancelled(id, date, period, cancelled) {
+  withLock_(() => {
+    const sheet = getClassSheet_(id)
+    const col = findLessonCol_(readGroupSheet_(sheet, false).columns, id, date, period)
+    if (!col) throw new Error(LESSON_NOT_FOUND)
+    if (cancelled === (col.state === 'cancelled')) return
+    const value = cancelled
+      ? (col.state === 'unrecorded' ? STATE_CANCELLED_UNRECORDED : STATE_CANCELLED)
+      : (col.stateRaw === STATE_CANCELLED_UNRECORDED ? STATE_UNRECORDED : '')
+    sheet.getRange(HEADER_ROWS, col.col).setValue(value)
+  })
 }
 
 // 今日の授業日を period 限で追加する。初期値は全員出席だが、同じ学年組・同じ日の前の時限で欠席の生徒は欠席にする（引き継ぎ）。
@@ -703,6 +865,7 @@ function saveAttendanceEdits(id, edits) {
     // 1件でも列が無ければ、何も書かずに止める（他の教員が授業日を消した・直した場合）
     const targets = edits.map(edit => ({ edit, col: findLessonCol_(columns, id, edit.date, edit.period) }))
     if (targets.some(t => !t.col)) throw new Error(LESSON_NOT_FOUND)
+    if (targets.some(t => t.col.state === 'cancelled')) throw new Error(LESSON_STATE_CHANGED) // 休講の列には書かない
 
     // 列ごとに読んでまとめ書きする形も試したが、実行時間の揺れ（同じコードで1〜3秒）に埋もれて差を確認できなかったため、単純なこの形にしている。
     targets.forEach(({ edit, col }) => {
@@ -713,190 +876,4 @@ function saveAttendanceEdits(id, edits) {
       range.setNote(edit.note || '')
     })
   })
-}
-
-// ===== T41a 移行（本番の移行が済んだら、別のコミットでこの節ごと消す） =====
-//
-// GAS エディタの「実行」は引数を渡せないため、引数なしの migrateToGroupSheetDryRun（試し実行。何も書かない）と
-// migrateToGroupSheetForReal（本番）を実行する。本体の migrateToGroupSheet_ は末尾に _ を付けて一覧に出さない。
-// 本体は引数が false 以外なら試し実行にする（うっかり本番にしない）。移行済み（「出席簿」タブがある）学年組は飛ばす。
-// 組み立ては「出席簿_作成中」タブで行い、全セルの照合に通ってから、元のタブを「旧_」付きにし、最後に「出席簿」へ改名する。
-// 途中で失敗しても、「出席簿」が無い学年組はもう一度実行すれば作成中タブを作り直して続きから進む。
-
-function log_(msg) { Logger.log(msg) }
-
-// 旧形式の教科タブを読む（改名済みなら「旧_」付きを探す）。無ければ null。
-// A列=番号, B列=氏名, C列=メモ（移さない）, D列以降=授業日（見出し=日付）。
-function readLegacyTab_(ss, tabName) {
-  const sheet = ss.getSheetByName(tabName) || ss.getSheetByName(OLD_TAB_PREFIX + tabName)
-  if (!sheet) return null
-  const lastRow = Math.max(sheet.getLastRow(), 1)
-  const width = Math.max(sheet.getLastColumn(), 3)
-  const values = sheet.getRange(1, 1, lastRow, width).getValues()
-  const notes = sheet.getRange(1, 1, lastRow, width).getNotes()
-  const students = []
-  values.slice(1).forEach((r, i) => {
-    if (r[0] !== '' && r[0] !== null) students.push({ number: Number(r[0]), name: String(r[1]), row: i + 1 })
-  })
-  const dates = values[0].slice(3).map((raw, i) => ({ col: i + 4, raw: String(raw), date: headerDate_(raw) }))
-  return { values, notes, students, dates }
-}
-
-// 学年組1つぶんの移行計画。試し実行も本番も同じ関数を通し、問題の検出も同じにする（何も書かない）。
-function planGroup_(ss, classes) {
-  const errors = []
-  const names = new Map()
-  const columns = []
-  const sources = {}
-  classes.forEach(c => {
-    if (ss.getSheetByName(c.tabName) && ss.getSheetByName(OLD_TAB_PREFIX + c.tabName)) {
-      errors.push(`${c.tabName}: 「${OLD_TAB_PREFIX}${c.tabName}」が既にあるため改名できません`)
-      return
-    }
-    const src = readLegacyTab_(ss, c.tabName)
-    if (!src) { errors.push(`${c.tabName}: タブが見つかりません`); return }
-    sources[c.id] = src
-    const numbers = new Set()
-    src.students.forEach(s => {
-      if (isNaN(s.number)) errors.push(`${c.tabName}: 出席番号が数値ではありません（行 ${s.row + 1}）`)
-      else if (numbers.has(s.number)) errors.push(`${c.tabName}: 出席番号 ${s.number} が重複しています`)
-      numbers.add(s.number)
-      if (!names.has(s.number)) names.set(s.number, s.name)
-    })
-    const dates = new Set()
-    src.dates.forEach(d => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) errors.push(`${c.tabName}: 日付として読めない見出し「${d.raw}」（${d.col}列目）`)
-      else if (dates.has(d.date)) errors.push(`${c.tabName}: 同じ日付の列が複数あります ${d.date}`)
-      else columns.push({ classId: c.id, subject: c.subject, date: d.date, period: assignPeriod_(c.timetable, d.date), srcCol: d.col })
-      dates.add(d.date)
-    })
-  })
-  const students = [...names.keys()].sort((a, b) => a - b).map(number => ({ number, name: names.get(number) }))
-  return { students, columns, sources, errors }
-}
-
-function logPlan_(classes, plan) {
-  classes.forEach(c => {
-    const mine = plan.columns.filter(x => x.classId === c.id)
-    log_(`  ${c.tabName}: ${mine.length}列、時限未設定 ${mine.filter(x => x.period === null).length}本`)
-    mine.forEach(x => log_(`    ${x.date} → ${x.period === null ? '時限未設定' : x.period + '限'}`))
-  })
-  log_(`  生徒（全タブの和集合）: ${plan.students.length}人`)
-  plan.errors.forEach(e => log_('  【問題】' + e))
-}
-
-function migrateToGroupSheetDryRun() { return migrateToGroupSheet_(true) }
-function migrateToGroupSheetForReal() { return migrateToGroupSheet_(false) }
-
-function migrateToGroupSheet_(dryRun) {
-  const dry = dryRun !== false
-  log_(dry ? '== 試し実行（何も書き込みません）==' : '== 本番の移行 ==')
-  const groups = new Map()
-  listClasses().forEach(c => {
-    const { groupSsId, tabName } = decodeClassId_(c.id)
-    if (!groups.has(groupSsId)) groups.set(groupSsId, [])
-    groups.get(groupSsId).push({ ...c, tabName })
-  })
-  const result = { migrated: 0, skipped: 0, failed: 0 }
-  groups.forEach((classes, groupSsId) => {
-    const ss = openGroupSs_(groupSsId)
-    log_(`■ ${classes[0].gradeClass}（${ss.getName()}）`)
-    try {
-      if (ss.getSheetByName(ATTENDANCE_SHEET)) { log_('  移行済みのため飛ばします'); result.skipped++; return }
-      const plan = planGroup_(ss, classes)
-      logPlan_(classes, plan)
-      if (plan.errors.length > 0) throw new Error('問題があるため移行しません（元のデータは変更していません）')
-      if (!dry) withLock_(() => migrateGroup_(ss, groupSsId, classes, plan))
-      result.migrated++
-    } catch (e) {
-      log_('  失敗: ' + e.message)
-      result.failed++
-    }
-  })
-  log_(`== 完了: ${dry ? '移行できる' : '移行した'} ${result.migrated} / 飛ばした ${result.skipped} / 失敗 ${result.failed} ==`)
-  return result
-}
-
-function migrateGroup_(ss, groupSsId, classes, plan) {
-  // 1. バックアップ（同じフォルダに丸ごとコピー）
-  const file = DriveApp.getFileById(groupSsId)
-  const parents = file.getParents()
-  const stamp = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd-HHmmss')
-  const backup = file.makeCopy(`${file.getName()}_移行前バックアップ_${stamp}`, parents.hasNext() ? parents.next() : getAttendanceFolder_())
-  log_('  バックアップ: ' + backup.getUrl())
-
-  // 2. 作成中タブに組み立てる（前回の失敗の残りは消して作り直す）
-  const stale = ss.getSheetByName(BUILDING_SHEET)
-  if (stale) ss.deleteSheet(stale)
-  const sheet = ss.insertSheet(BUILDING_SHEET)
-  const nRows = HEADER_ROWS + plan.students.length
-  const nCols = FIRST_LESSON_COL - 1 + plan.columns.length
-  ensureSize_(sheet, nRows, nCols)
-  const grid = Array.from({ length: nRows }, () => new Array(nCols).fill(''))
-  const noteGrid = Array.from({ length: plan.students.length }, () => new Array(nCols).fill(''))
-  HEADER_LABELS.forEach((label, r) => { grid[r][0] = label })
-  const rowOf = new Map(plan.students.map((s, i) => [s.number, i]))
-  plan.students.forEach((s, i) => { grid[HEADER_ROWS + i][0] = s.number; grid[HEADER_ROWS + i][1] = s.name })
-  plan.columns.forEach((x, k) => {
-    const c = FIRST_LESSON_COL - 1 + k
-    grid[0][c] = x.date
-    grid[1][c] = x.period === null ? '' : String(x.period)
-    grid[2][c] = x.subject
-    grid[3][c] = x.classId
-    const src = plan.sources[x.classId]
-    src.students.forEach(s => {
-      const r = rowOf.get(s.number)
-      grid[HEADER_ROWS + r][c] = src.values[s.row][x.srcCol - 1]
-      noteGrid[r][c] = src.notes[s.row][x.srcCol - 1]
-    })
-  })
-  sheet.getRange(1, 1, HEADER_ROWS, nCols).setNumberFormat('@') // 「1-1」や日付が勝手に変換されないように
-  sheet.getRange(1, 1, nRows, nCols).setValues(grid)
-  if (plan.students.length > 0) {
-    sheet.getRange(HEADER_ROWS + 1, 2, plan.students.length, 1).setNumberFormat('@')
-    sheet.getRange(HEADER_ROWS + 1, 1, plan.students.length, nCols).setNotes(noteGrid)
-  }
-  sheet.setFrozenRows(HEADER_ROWS)
-  sheet.setFrozenColumns(FIRST_LESSON_COL - 1)
-  SpreadsheetApp.flush()
-
-  // 3. 元のタブと全セル（値と備考）を読み直して照合する。1つでも違えば改名せずに止める
-  verifyGroup_(ss, classes, plan, sheet)
-
-  // 4. 元のタブを「旧_」付きにし、最後に作成中タブを「出席簿」にする（これが確定。「出席簿」があれば移行済み）
-  classes.forEach(c => {
-    const tab = ss.getSheetByName(c.tabName)
-    if (tab) tab.setName(OLD_TAB_PREFIX + c.tabName)
-  })
-  sheet.setName(ATTENDANCE_SHEET)
-  log_('  移行完了')
-}
-
-function verifyGroup_(ss, classes, plan, builtSheet) {
-  const built = readGroupSheet_(builtSheet, true)
-  const indexOf = new Map(built.students.map(s => [s.number, s.index]))
-  const bad = []
-  let cells = 0
-  if (built.students.length !== plan.students.length) bad.push(`生徒数 ${built.students.length} ≠ ${plan.students.length}`)
-  classes.forEach(c => {
-    const src = readLegacyTab_(ss, c.tabName)
-    const mine = built.columns.filter(x => x.classId === c.id)
-    if (mine.length !== src.dates.length) bad.push(`${c.tabName}: 列数 ${mine.length} ≠ ${src.dates.length}`)
-    src.dates.forEach(d => {
-      const col = mine.find(x => x.date === d.date && x.period === assignPeriod_(c.timetable, d.date))
-      if (!col) { bad.push(`${c.tabName}: ${d.date} の列が無い`); return }
-      if (col.subject !== c.subject) bad.push(`${c.tabName}: ${d.date} の科目 ${col.subject}`)
-      src.students.forEach(s => {
-        const i = indexOf.get(s.number)
-        if (i === undefined) { bad.push(`${c.tabName}: ${s.number}番が出席簿に無い`); return }
-        cells++
-        const want = [String(src.values[s.row][d.col - 1]), String(src.notes[s.row][d.col - 1])]
-        const got = [String(col.values[i]), String(col.notes[i])]
-        if (want[0] !== got[0] || want[1] !== got[1]) bad.push(`${c.tabName}: ${d.date} ${s.number}番 ${JSON.stringify(want)} → ${JSON.stringify(got)}`)
-      })
-    })
-  })
-  bad.slice(0, 20).forEach(b => log_('  【照合不一致】' + b))
-  if (bad.length > 0) throw new Error(`照合に失敗しました（${bad.length}件）。「${BUILDING_SHEET}」は残してあります。元のタブは変更していません`)
-  log_(`  照合: ${cells}セル（値と備考）がすべて一致`)
 }

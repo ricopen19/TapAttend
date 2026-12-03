@@ -1,27 +1,19 @@
 // node scripts/groupSheet.check.mjs
-// Code.gs の純粋関数（時限の割り当て・引き継ぎ）を、GAS の API なしで読み込んで検査する。
+// Code.gs の純粋関数（引き継ぎ・授業日の自動作成）を、GAS の API なしで読み込んで検査する。
 import fs from 'node:fs'
 import vm from 'node:vm'
 
 const src = fs.readFileSync(new URL('../gas/Code.gs', import.meta.url), 'utf8')
-const { assignPeriod_, inheritedAbsentRows_, lessonKey_, cellStatus_ } = vm.runInNewContext(
-  src + '\n;({ assignPeriod_, inheritedAbsentRows_, lessonKey_, cellStatus_ })',
+const { inheritedAbsentRows_, lessonsToCreate_, lessonKey_, cellStatus_, lessonState_ } = vm.runInNewContext(
+  src + '\n;({ inheritedAbsentRows_, lessonsToCreate_, lessonKey_, cellStatus_, lessonState_ })',
 )
+const { lessonsToCreate } = await import('../src/utils/remainingLessons.ts')
 
 const eq = (actual, expected, label) => {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
   }
 }
-
-// --- 移行の時限の割り当て（2026-12-07 は月曜、12-08 は火曜） ---
-eq(assignPeriod_('月1,水3', '2026-12-07'), 1, 'コマが1つ（月）')
-eq(assignPeriod_('月1,水3', '2026-12-09'), 3, 'コマが1つ（水）')
-eq(assignPeriod_('月1,月2', '2026-12-07'), null, '同じ曜日に2コマ')
-eq(assignPeriod_('月1', '2026-12-08'), null, '時間割にない曜日（補講）')
-eq(assignPeriod_('', '2026-12-07'), null, '時間割が空')
-eq(assignPeriod_('月1,月1', '2026-12-07'), 1, '同じコマの重複は1つ')
-eq(assignPeriod_('土2', '2026-12-12'), 2, '土曜')
 
 // --- 引き継ぎ ---
 const col = (date, period, values) => ({ date, period, values })
@@ -51,4 +43,56 @@ eq(cellStatus_('／'), 'absent', '／ は欠席')
 
 eq(lessonKey_('2026-12-07', 2), '2026-12-07#2', 'キー')
 eq(lessonKey_('2026-12-07', null), '2026-12-07#', 'キー（時限未設定）')
+// 未記録の列も、先生が値を入れたセルは引き継ぐ（1限の先生が記録を押す前でも、2限の3番は欠席）。休講の列と全セル空の列は元にしない
+{
+  const c = (period, values, state) => ({ date: D, period, values, state })
+  eq(inheritedAbsentRows_([c(1, [P, P, A, P], 'unrecorded')], D, 2), [2], '未記録の列の欠席も引き継ぐ')
+  eq(inheritedAbsentRows_([c(1, [P, P, A, P], 'recorded'), c(2, ['', '', '', ''], 'unrecorded')], D, 3), [2], '全セル空の未記録の列は飛ばし、さらに前の欠席を見る')
+  eq(inheritedAbsentRows_([c(1, [P, P, A, P], 'cancelled')], D, 2), [], '休講の列は元にしない')
+  eq(inheritedAbsentRows_([c(1, [P, P, A, P], 'recorded'), c(2, [A, '', '', ''], 'cancelled')], D, 3), [2], '休講の列を飛ばして前の列を見る')
+}
+// 生徒ごとに、値が入っている最も遅い時限を見る（レビューの例: 1限の5番が欠席、2限は2番だけ入力済み → 3限で5番は欠席、2番は出席のまま）
+{
+  const c = (period, values, state) => ({ date: D, period, values, state })
+  eq(inheritedAbsentRows_([c(1, [P, P, P, P, A], 'recorded'), c(2, ['', P, '', '', ''], 'unrecorded')], D, 3), [4], '2限で空の生徒は1限の欠席を引き継ぐ')
+  eq(inheritedAbsentRows_([c(1, [A, A, P, P, P], 'recorded'), c(2, ['', P, '', '', ''], 'unrecorded')], D, 3), [0], '2限で値のある生徒は2限を見る（1番は引き継ぐ、2番は出席）')
+}
+eq(['', '未記録', '休講', '休講:未記録', '不明'].map(lessonState_), ['recorded', 'unrecorded', 'cancelled', 'cancelled', 'recorded'], '状態の読み取り')
+
+// --- 授業日の自動作成（2026-12-07 は月曜） ---
+const TERMS = [{ name: '2学期', start: '2026-09-01', end: '2026-12-25' }]
+const sched = (over = {}) => ({ exams: [], closures: [], holidays: [], terms: TERMS, ...over })
+const L = (date, period) => ({ date, period })
+const make = (tt, grade, from, to, s) => lessonsToCreate_(tt, grade, from, to, s)
+eq(make('月1,水3', 1, '2026-12-08', '2026-12-09', sched()), [L('2026-12-09', 3)], '前回が月曜・今日が水曜: 水3だけ（火曜はコマ無し）')
+eq(make('月1,水3', 1, '2026-12-09', '2026-12-09', sched()), [L('2026-12-09', 3)], '初めて開くクラス: 今日の分だけ')
+eq(make('月1,月2', 1, '2026-12-07', '2026-12-07', sched()), [L('2026-12-07', 1), L('2026-12-07', 2)], '同じ日に2コマ')
+eq(make('月1', 1, '2026-12-07', '2026-12-21', sched({ holidays: [{ date: '2026-12-14', name: '祝日' }] })), [L('2026-12-07', 1), L('2026-12-21', 1)], '祝日の月曜は作らない')
+eq(make('土1', 1, '2026-12-12', '2026-12-19', sched({ closures: [{ name: '休', start: '2026-12-12', end: '2026-12-12' }] })), [L('2026-12-19', 1)], '休業期間の土曜は作らない')
+eq(make('月1', 1, '2026-12-28', '2027-01-04', sched()), [], '学期の外（冬休み）は作らない')
+eq(make('月1', 1, '2026-12-07', '2026-12-14', sched({ terms: [] })), [], '学期が空なら作らない')
+eq(make('日1', 1, '2026-12-06', '2026-12-06', sched()), [], '日曜は作らない')
+eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
+{
+  const exams = [{ name: '期末', start: '2026-12-07', end: '2026-12-09', grades: [1] }]
+  eq(make('月1,水3,金5', 1, '2026-12-07', '2026-12-11', sched({ exams })), [L('2026-12-11', 5)], '1年が対象の試験期間（初日〜最終日）は作らない')
+  eq(make('月1,水3,金5', 3, '2026-12-07', '2026-12-11', sched({ exams })), [L('2026-12-07', 1), L('2026-12-09', 3), L('2026-12-11', 5)], '対象外の学年は作る')
+  const oneDay = [{ name: '小テスト', start: '2026-12-07', end: '2026-12-07', grades: [1] }] // 最終日が空の試験はサーバが初日にそろえる
+  eq(make('月1,月2', 1, '2026-12-07', '2026-12-08', sched({ exams: oneDay })), [], '最終日が空の試験は初日だけ作らない')
+  eq(make('月1,水3', 1, '2026-12-07', '2026-12-09', sched({ exams: oneDay })), [L('2026-12-09', 3)], '最終日が空の試験: 翌日以降は作る')
+}
+
+// GAS 側とクライアント側（remainingLessons.ts）で、同じ入力から同じ日付・時限の一覧になる
+{
+  const s = {
+    exams: [{ name: '期末', start: '2026-12-14', end: '2026-12-16', grades: [1, 2] }, { name: '小', start: '2026-12-02', end: '2026-12-02', grades: [3] }],
+    closures: [{ name: '休', start: '2026-12-19', end: '2026-12-19' }, { name: '冬', start: '2026-12-24', end: '2027-01-07' }],
+    holidays: [{ date: '2026-12-10', name: '祝' }, { date: '2026-12-23', name: '祝2' }],
+    terms: [{ name: 'a', start: '2026-10-01', end: '2026-12-22' }, { name: 'b', start: '2026-12-23', end: '2027-03-20' }],
+  }
+  for (const tt of ['月1,水3', '月1,月2,火2,木4,金7,土1', '土1,日3', '', '水3,水3'])
+    for (const grade of [1, 2, 3])
+      for (const [from, to] of [['2026-11-30', '2027-01-10'], ['2026-12-07', '2026-12-07'], ['2026-12-12', '2026-12-26'], ['2026-12-08', '2026-12-07']])
+        eq(make(tt, grade, from, to, s), lessonsToCreate(tt, grade, from, to, s), `GAS とクライアントの一致 ${tt} ${grade}年 ${from}〜${to}`)
+}
 console.log('groupSheet: OK')

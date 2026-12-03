@@ -81,3 +81,20 @@ function seedLegacyLessons() {
     console.log(`${tabName}: ${dates.length}列を追加（${start}列目から）。時間割 ${c.timetable}`)
   })
 }
+
+// T41b の検証用: 「学期」タブに2・3学期を書き、全クラスの「授業日作成済み」を daysAgo 日前にする。
+// 次にクラスを開くと、その翌日から今日までの授業日が自動で作られる。
+function seedTermsAndBackdate() {
+  const daysAgo = 8
+  const ss = getAttendanceSs_()
+  const terms = ss.getSheetByName(TERM_SHEET) || ss.insertSheet(TERM_SHEET)
+  terms.clear()
+  terms.getRange(1, 1, 3, 3).setValues([['名称', '開始日', '終了日'], ['2学期', '2026-09-01', '2026-12-24'], ['3学期', '2027-01-08', '2027-03-20']])
+  terms.getRange(2, 2, 2, 2).setNumberFormat('yyyy-mm-dd')
+  const ymd = Utilities.formatDate(new Date(Date.now() - daysAgo * 86400000), 'Asia/Tokyo', 'yyyy-MM-dd')
+  const list = ss.getSheetByName(CLASS_LIST_SHEET)
+  list.getRange(1, LESSONS_CREATED_COL).setValue('授業日作成済み')
+  const n = list.getLastRow() - 1
+  if (n > 0) list.getRange(2, LESSONS_CREATED_COL, n, 1).setNumberFormat('@').setValue(ymd)
+  console.log(`学期を2行書き、${n}クラスの授業日作成済みを ${ymd} にしました`)
+}
