@@ -588,7 +588,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                           onPointerCancel={() => { if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null } }}
                         >
                           <span className="text-base font-medium">{config?.symbol || ''}</span>
-                          {hasNote(rec?.note) && <span aria-label="備考あり" className="absolute top-0 right-0 border-t-[14px] border-l-[14px] border-t-fuchsia-700 dark:border-t-fuchsia-400 border-l-transparent" />}
+                          {hasNote(rec?.note) && <span role="img" aria-label="備考あり" className="absolute top-0 right-0 border-t-[14px] border-l-[14px] border-t-fuchsia-700 dark:border-t-fuchsia-400 border-l-transparent" />}
                         </td>
                       )
                     })}
@@ -761,18 +761,22 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
               <p className="py-4">備考はありません</p>
             ) : (
               <ul className="overflow-y-auto border border-gray-300 dark:border-gray-600 rounded divide-y divide-gray-200 dark:divide-gray-700 mb-3">
-                {notes.map(n => (
-                  <li key={`${lessonKey(n)}-${n.number}`}>
-                    <button
-                      type="button"
-                      disabled={isLocked}
-                      onClick={() => openNote(n.number, n)}
-                      className={`w-full text-left px-3 py-2 ${isLocked ? '' : 'active:bg-gray-100 dark:active:bg-gray-700'}`}
-                    >
-                      <span className="font-medium mr-3">{lessonLabel(n)} {n.number}番 {n.name}</span>{n.note}
-                    </button>
-                  </li>
-                ))}
+                {notes.map(n => {
+                  const cancelled = isCancelled(n)
+                  const disabled = isLocked || inputBlocked || cancelled
+                  return (
+                    <li key={`${lessonKey(n)}-${n.number}`}>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => openNote(n.number, n)}
+                        className={`w-full text-left px-3 py-2 ${disabled ? '' : 'active:bg-gray-100 dark:active:bg-gray-700'}`}
+                      >
+                        <span className="font-medium mr-3">{lessonLabel(n)} {cancelled && '（休講）'}{n.number}番 {n.name}</span>{n.note}
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             )}
             <div className="flex justify-end">
