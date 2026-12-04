@@ -5,6 +5,7 @@ import { RemainingLessons } from './RemainingLessons'
 import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, LESSON_NOT_FOUND, LESSON_STATE_CHANGED, lessonKey, periodLabel, compareLessons } from '../types'
 import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
 import { formatLesson } from '../utils/remainingLessons'
+import { collectNotes, hasNote } from '../utils/noteList'
 
 interface Props {
   classId: string
@@ -18,7 +19,6 @@ const RETRY_DELAY_MS = 3000
 // border-collapse の td では box-shadow（ring）が描かれないため outline で枠を付ける
 const SEL_CELL: React.CSSProperties = { outline: '4px solid #2563eb', outlineOffset: -4 }
 const PERIODS = [1, 2, 3, 4, 5, 6, 7]
-const NOTE_CELL: React.CSSProperties = { outline: '1px solid #60a5fa', outlineOffset: -1 }
 // 選択中の行・列に重ねる色（列見出しと行の番号・氏名のみ。出欠セルには重ねない）
 const SEL_BG: React.CSSProperties = { backgroundImage: 'linear-gradient(rgba(59,130,246,0.22), rgba(59,130,246,0.22))' }
 
@@ -44,6 +44,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [noteTarget, setNoteTarget] = useState<{ number: number; lesson: Lesson } | null>(null)
   const [noteText, setNoteText] = useState('')
+  const [noteListOpen, setNoteListOpen] = useState(false)
   // ✎ で日付・時限を直している授業日と、入力欄の値
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null)
   const [editDate, setEditDate] = useState('')
@@ -369,6 +370,8 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const overdueCount = sortedLessons.filter(l => l.state === 'unrecorded' && l.date < todayYmd()).length
   const lessonLabel = (l: Lesson) => `${formatDate(l.date)}（${formatWeekday(l.date)}）${periodLabel(l.period)}`
 
+  const notes = data ? collectNotes(data) : []
+
   const exportCsv = () => {
     if (!data) return
     const BOM = '﻿'
@@ -452,6 +455,11 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
             className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-3 py-1.5 rounded text-sm disabled:opacity-40"
           >
             これまでの授業日を補う
+          </button>
+        )}
+        {notes.length > 0 && (
+          <button onClick={() => setNoteListOpen(true)} className="border border-fuchsia-600 text-fuchsia-800 dark:border-fuchsia-400 dark:text-fuchsia-300 px-3 py-1.5 rounded text-sm font-medium">
+            備考 {notes.length}件
           </button>
         )}
         <button onClick={exportCsv} className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-3 py-1.5 rounded text-sm">
@@ -573,13 +581,14 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                       return (
                         <td
                           key={key}
-                          className={`border-b border-r ${zoneBBorder} text-center select-none ${isLocked || cancelled ? '' : 'cursor-pointer'} ${cancelled ? 'bg-gray-200 dark:bg-gray-600' : config?.color || ''} ${faint ? 'opacity-40' : ''} `}
-                          style={{ minWidth: 44, minHeight: 36, ...zoneBSep, ...(selCol === key && selRow === s.number ? SEL_CELL : rec?.note ? NOTE_CELL : null) }}
+                          className={`relative border-b border-r ${zoneBBorder} text-center select-none ${isLocked || cancelled ? '' : 'cursor-pointer'} ${cancelled ? 'bg-gray-200 dark:bg-gray-600' : config?.color || ''} ${faint ? 'opacity-40' : ''} `}
+                          style={{ minWidth: 44, minHeight: 36, ...zoneBSep, ...(selCol === key && selRow === s.number ? SEL_CELL : null) }}
                           onPointerDown={() => handlePointerDown(s.number, lesson)}
                           onPointerUp={() => handlePointerUp(s.number, lesson)}
                           onPointerCancel={() => { if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null } }}
                         >
                           <span className="text-base font-medium">{config?.symbol || ''}</span>
+                          {hasNote(rec?.note) && <span aria-label="備考あり" className="absolute top-0 right-0 border-t-[14px] border-l-[14px] border-t-fuchsia-700 dark:border-t-fuchsia-400 border-l-transparent" />}
                         </td>
                       )
                     })}
@@ -738,6 +747,36 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
             <div className="flex justify-end gap-2 mt-3">
               <button onClick={() => setEditingLesson(null)} disabled={busy} className="text-gray-500 dark:text-gray-400 text-sm px-3 py-1">取消</button>
               <button onClick={updateLesson} disabled={busy || !editDate || editPeriod === null} className="bg-blue-600 text-white text-sm px-3 py-1 rounded disabled:opacity-40">保存</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 備考の一覧 */}
+      {noteListOpen && (
+        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setNoteListOpen(false)}>
+          <div role="dialog" aria-modal="true" className="bg-white dark:bg-gray-800 dark:text-gray-100 rounded-lg p-4 w-[40rem] max-w-[92vw] max-h-[85vh] flex flex-col shadow-lg text-base" onClick={e => e.stopPropagation()}>
+            <h3 className="font-bold text-lg mb-2">備考 {notes.length}件</h3>
+            {notes.length === 0 ? (
+              <p className="py-4">備考はありません</p>
+            ) : (
+              <ul className="overflow-y-auto border border-gray-300 dark:border-gray-600 rounded divide-y divide-gray-200 dark:divide-gray-700 mb-3">
+                {notes.map(n => (
+                  <li key={`${lessonKey(n)}-${n.number}`}>
+                    <button
+                      type="button"
+                      disabled={isLocked}
+                      onClick={() => openNote(n.number, n)}
+                      className={`w-full text-left px-3 py-2 ${isLocked ? '' : 'active:bg-gray-100 dark:active:bg-gray-700'}`}
+                    >
+                      <span className="font-medium mr-3">{lessonLabel(n)} {n.number}番 {n.name}</span>{n.note}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex justify-end">
+              <button onClick={() => setNoteListOpen(false)} className="border border-gray-300 dark:border-gray-600 rounded px-5 py-3">閉じる</button>
             </div>
           </div>
         </div>
