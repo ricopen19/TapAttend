@@ -1,5 +1,5 @@
 // node src/utils/termStats.check.ts
-import { absenceHours, csvFileName, csvLine, defaultPeriod, lessonsIn, outsideTermCount, periodOptions, statsOf } from './termStats.ts'
+import { absenceHours, csvFileName, csvLine, inPeriod, lessonsIn, outsideTermCount, periodFor, periodOptions, statsOf, ymdTokyo } from './termStats.ts'
 import type { AttendanceCell, LessonInfo } from '../types/index.ts'
 
 const eq = (actual: unknown, expected: unknown, label: string) => {
@@ -14,11 +14,11 @@ const TERMS = [
 ]
 const options = periodOptions(TERMS)
 eq(options.map(o => o.name), ['2学期', '3学期', '年度'], '学期は開始日の順、最後に年度')
-eq(defaultPeriod(options, '2026-12-04').name, '2学期', '今日 12/4 → 初期値は 2学期')
-eq(defaultPeriod(options, '2026-12-24').name, '2学期', '終了日の今日も 2学期')
-eq(defaultPeriod(options, '2026-12-28').name, '年度', '今日 12/28（どの学期にも入らない）→ 年度')
+eq(periodFor(options, '2026-12-04').name, '2学期', '今日 12/4 → 初期値は 2学期')
+eq(periodFor(options, '2026-12-24').name, '2学期', '終了日の今日も 2学期')
+eq(periodFor(options, '2026-12-28').name, '年度', '今日 12/28（どの学期にも入らない）→ 年度')
 eq(periodOptions([]).map(o => o.name), ['年度'], '学期タブが空 → 年度だけ')
-eq(defaultPeriod(periodOptions([]), '2026-12-04').name, '年度', '学期タブが空 → 初期値は年度')
+eq(periodFor(periodOptions([]), '2026-12-04').name, '年度', '学期タブが空 → 初期値は年度')
 
 const L = (date: string, state: LessonInfo['state'] = 'recorded'): LessonInfo => ({ date, period: 1, state })
 const lessons = ['2026-08-20', '2026-09-02', '2026-12-24', '2027-01-08'].map(d => L(d))
@@ -40,5 +40,13 @@ eq(statsOf([L('2026-09-02', 'cancelled')], { '2026-09-02#1': { 1: late } }, 1).l
 eq(csvLine(['佐藤,太郎', 'a"b', 3]), '"佐藤,太郎","a""b","3"', 'CSV の値は " で囲み、中の " は ""')
 eq(csvFileName('1-1 数学', '2学期', new Date('2026-12-04T08:30:00+09:00')), 'attendance_1-1 数学_2学期_2026-12-04.csv', '朝8:30（日本時間）でも日付は 12/4')
 eq(csvFileName('a/b', '年度', new Date('2026-12-04T23:30:00+09:00')), 'attendance_a_b_年度_2026-12-04.csv', '夜でも日付は 12/4。ファイル名に使えない文字は _')
+
+// 期間は名称でなく開始日で見分ける（名称が同じ学期があっても別）
+eq(periodOptions([{ name: '学期', start: '2026-04-01', end: '2026-07-20' }, { name: '学期', start: '2026-09-01', end: '2026-12-24' }]).map(o => o.key), ['2026-04-01', '2026-09-01', '年度'], '期間の key は開始日（年度は「年度」）')
+// 授業日を作った・変えた日付が今の期間の外 → その日付の学期、どの学期にも入らなければ年度
+eq([periodFor(options, '2027-01-08').name, periodFor(options, '2026-08-20').name], ['3学期', '年度'], '日付を含む学期、無ければ年度')
+eq([inPeriod('2026-09-01', options[0]), inPeriod('2026-12-25', options[0]), inPeriod('2026-08-20', options[2])], [true, false, true], '学期は両端を含む。年度はすべて')
+eq(csvFileName('1-1', '1/2 学期', new Date('2026-12-04T08:30:00+09:00')), 'attendance_1-1_1_2 学期_2026-12-04.csv', '期間名もファイル名に使えない文字を _ にする')
+eq(ymdTokyo(new Date('2026-12-03T23:30:00Z')), '2026-12-04', '日本時間の日付（UTC では前日でも）')
 
 console.log('termStats: OK')

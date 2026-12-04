@@ -7,7 +7,7 @@ import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
 import { formatLesson } from '../utils/remainingLessons'
 import { collectNotes, hasNote } from '../utils/noteList'
 import { useSchedule } from '../hooks/useSchedule'
-import { absenceHours, csvFileName, csvLine, defaultPeriod, lessonsIn, outsideTermCount, periodOptions, statsOf } from '../utils/termStats'
+import { absenceHours, csvFileName, csvLine, inPeriod, lessonsIn, outsideTermCount, periodFor, periodOptions, statsOf, ymdTokyo } from '../utils/termStats'
 
 interface Props {
   classId: string
@@ -36,7 +36,7 @@ const editKey = (e: AttendanceEdit) => `${e.number}-${lessonKey(e)}`
 
 export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props) {
   const { schedule } = useSchedule()
-  const [pickedPeriod, setPickedPeriod] = useState<string | null>(null) // 選んだ期間。覚えない（開くたびに今の学期）
+  const [pickedPeriod, setPickedPeriod] = useState<string | null>(null) // 選んだ期間の key（学期は開始日、年度は「年度」）。覚えない（開くたびに今の学期）
   const [data, setDataRaw] = useState<AttendanceData | null>(() => attendanceCache.get(classId) ?? null)
   const setData = (value: AttendanceData | null | ((prev: AttendanceData | null) => AttendanceData | null)) => {
     setDataRaw(prev => {
@@ -145,7 +145,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   }
 
   // 今日の曜日の時間割のコマが1つならその時限で作り、0個・2個以上なら時限を選ぶ画面を出す
-  const todayYmd = () => new Date().toLocaleDateString('sv-SE')
+  const todayYmd = () => ymdTokyo(new Date())
   const todayDay = () => '日月火水木金土'[new Date().getDay()]
   const onAddLesson = () => {
     if (busy || !data) return
@@ -169,6 +169,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         const lesson: LessonInfo = { date: added.date, period: added.period, state: 'recorded' }
         return { ...prev, lessons: [...prev.lessons, lesson], records: { ...prev.records, [lessonKey(lesson)]: column } }
       })
+      showPeriodOf(added.date)
     } catch (e) {
       alert('授業日の追加に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
@@ -305,7 +306,11 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
 
   // 集計・表・CSV は選んだ期間（学期または年度）の授業日だけ。未記録の数・残り授業回数・授業日の追加は期間に関係しない
   const periods = periodOptions(schedule?.terms ?? [])
-  const period = periods.find(p => p.name === pickedPeriod) ?? defaultPeriod(periods, todayYmd())
+  const period = periods.find(p => p.key === pickedPeriod) ?? periodFor(periods, todayYmd())
+  // 期間が変わったら（手で切り替えたときも、予定が届いて自動で切り替わったときも）選択を外す。見えていない授業日に入力できないように
+  useEffect(() => { setSelCol(null); setSelRow(null) }, [period.key])
+  // 授業日を作った・変えた日付が今の期間の外なら、その日付の学期（無ければ年度）に切り替えて、作った列が見えるようにする
+  const showPeriodOf = (date: string) => { if (!inPeriod(date, period)) setPickedPeriod(periodFor(periods, date).key) }
   const shownLessons = data ? lessonsIn(data.lessons, period) : []
   const outsideCount = data && period.start !== null ? outsideTermCount(data.lessons, periods) : 0
   const getStudentStats = (number: number) => statsOf(shownLessons, data?.records ?? {}, number)
@@ -343,6 +348,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         const { [lessonKey(from)]: moved, ...records } = prev.records
         return { ...prev, lessons: prev.lessons.map(l => lessonKey(l) === lessonKey(from) ? { ...l, ...to } : l), records: { ...records, [lessonKey(to)]: moved } }
       })
+      showPeriodOf(to.date)
       setEditingLesson(null)
     } catch (e) {
       alert('授業日の変更に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
@@ -351,11 +357,13 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     }
   }
 
-  const selLesson = data?.lessons.find(l => lessonKey(l) === selCol) ?? null
+  const selLesson = shownLessons.find(l => lessonKey(l) === selCol) ?? null
   const sortedLessons = [...shownLessons].sort(compareLessons)
   // 「12/2（水）3限」「12/2（水）時限？」
   // 今日より前で未記録の授業日（今日の未記録は数えない）
-  const overdueCount = (data?.lessons ?? []).filter(l => l.state === 'unrecorded' && l.date < todayYmd()).length
+  const overdueLessons = (data?.lessons ?? []).filter(l => l.state === 'unrecorded' && l.date < todayYmd())
+  const overdueCount = overdueLessons.length
+  const overdueOutside = overdueCount - lessonsIn(overdueLessons, period).length // 未記録は全期間を数えるので、表示中の期間の外にある分を添える
   const lessonLabel = (l: Lesson) => `${formatDate(l.date)}（${formatWeekday(l.date)}）${periodLabel(l.period)}`
 
   const notes = data ? collectNotes(data) : []
@@ -427,16 +435,16 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       <div className="flex gap-2 mb-2 flex-wrap items-center">
         {periods.map(p => (
           <button
-            key={p.name}
-            onClick={() => setPickedPeriod(p.name)}
-            className={`px-4 py-2 rounded text-lg font-medium border ${p.name === period.name ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600 dark:text-gray-300'}`}
+            key={p.key}
+            onClick={() => setPickedPeriod(p.key)}
+            className={`px-4 py-2 rounded text-lg font-medium border ${p.key === period.key ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600 dark:text-gray-300'}`}
           >
             {p.name}
           </button>
         ))}
         {outsideCount > 0 && <span className="text-lg text-amber-700 dark:text-amber-300">学期の外 {outsideCount}コマ（年度で集計）</span>}
       </div>
-      {overdueCount > 0 && <p className="text-lg font-bold text-red-600 dark:text-red-400 mb-1">未記録 {overdueCount}コマ</p>}
+      {overdueCount > 0 && <p className="text-lg font-bold text-red-600 dark:text-red-400 mb-1">未記録 {overdueCount}コマ{overdueOutside > 0 && `（うち表示中の期間の外 ${overdueOutside}）`}</p>}
       {/* ツールバー */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
         <button

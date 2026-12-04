@@ -5,19 +5,20 @@ import type { Term } from './remainingLessons.ts'
 
 export const WHOLE_YEAR = '年度'
 
-// 切り替えの選択肢。学期（開始日の順）と、最後に「年度」（すべての授業日）。名称が重なる学期があっても選べるよう、日付も持つ
-export interface PeriodOption { name: string; start: string | null; end: string | null }
+// 切り替えの選択肢。学期（開始日の順）と、最後に「年度」（すべての授業日）。
+// 選択の状態と React の key には、名称ではなく key（学期は開始日、年度は「年度」）を使う（名称が重なる学期があっても見分けられる）
+export interface PeriodOption { key: string; name: string; start: string | null; end: string | null }
 
 export const periodOptions = (terms: Term[]): PeriodOption[] => [
-  ...[...terms].sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0)).map(t => ({ name: t.name, start: t.start, end: t.end })),
-  { name: WHOLE_YEAR, start: null, end: null },
+  ...[...terms].sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0)).map(t => ({ key: t.start, name: t.name, start: t.start, end: t.end })),
+  { key: WHOLE_YEAR, name: WHOLE_YEAR, start: null, end: null },
 ]
 
-// 開いたときに選ぶもの。今日を含む学期、無ければ年度
-export const defaultPeriod = (options: PeriodOption[], today: string) =>
-  options.find(o => o.start !== null && o.end !== null && o.start <= today && today <= o.end) ?? options[options.length - 1]
+// その日を含む学期、無ければ年度。開いたとき（今日）と、期間の外の日付の授業日を作った・変えたときに選ぶもの
+export const periodFor = (options: PeriodOption[], date: string) =>
+  options.find(o => o.start !== null && inPeriod(date, o)) ?? options[options.length - 1]
 
-const inPeriod = (date: string, p: Pick<PeriodOption, 'start' | 'end'>) => p.start === null || p.end === null || (p.start <= date && date <= p.end)
+export const inPeriod = (date: string, p: Pick<PeriodOption, 'start' | 'end'>) => p.start === null || p.end === null || (p.start <= date && date <= p.end)
 
 // 期間（開始日〜終了日、両端を含む）の授業日だけ。年度はすべて
 export const lessonsIn = <T extends Lesson>(lessons: T[], period: PeriodOption) => lessons.filter(l => inPeriod(l.date, period))
@@ -54,6 +55,10 @@ export const absenceHours = (s: { absent: number; late: number; earlyLeave: numb
 // CSV の値は `"` で囲み、中の `"` は `""` にする（氏名や科目名の `,` で列がずれないように）
 export const csvLine = (cells: (string | number)[]) => cells.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')
 
-// CSV のファイル名。日付は日本時間
+// 日本時間の日付 yyyy-MM-dd（端末の時刻設定に関係なく、今日・ファイル名の日付をそろえる）
+export const ymdTokyo = (now: Date) => now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' })
+
+// CSV のファイル名
+const safeFileName = (name: string) => name.replace(/[/\\:*?"<>|]/g, '_')
 export const csvFileName = (className: string, periodName: string, now: Date) =>
-  `attendance_${className.replace(/[/\\:*?"<>|]/g, '_')}_${periodName}_${now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' })}.csv`
+  `attendance_${safeFileName(className)}_${safeFileName(periodName)}_${ymdTokyo(now)}.csv`
