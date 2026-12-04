@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import { api } from '../gas/api'
 import type { BoardGroupRef, BoardRowData } from '../types'
+import { unrecordedWithShr } from '../utils/boardRow'
 
 interface Props {
   onSelectGroup: (groupSsId: string, gradeClass: string) => void
 }
 
+const MAX_PARALLEL = 6 // GAS が同時に実行できる数には上限があるので、学年組の読み込みは6件ずつ
 const cell = 'border border-gray-400 dark:border-gray-600 px-3 py-3'
 const dash = (n: number | null | undefined) => n ?? '—' // 今日の値が誰にも無いときは 0 と出さない
 
@@ -13,6 +15,7 @@ const dash = (n: number | null | undefined) => n ?? '—' // 今日の値が誰�
 export function TodayBoard({ onSelectGroup }: Props) {
   const [groups, setGroups] = useState<BoardGroupRef[] | null>(null)
   const [rows, setRows] = useState<Record<string, BoardRowData | null>>({}) // 学年組 → 中身。null は読めなかった行、キーが無いのは読み込み中
+  const [shrDay, setShrDay] = useState(false) // 今日が SHR のある日か。行とは別に届く（読めなければ false のまま）
   const [loadError, setLoadError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0) // 再読み込みのたびに増やす
 
@@ -20,13 +23,20 @@ export function TodayBoard({ onSelectGroup }: Props) {
     let alive = true
     const setRow = (groupSsId: string, row: BoardRowData | null) => alive && setRows(prev => ({ ...prev, [groupSsId]: row }))
     api.getBoardGroups().then(
-      ({ shrDay, groups: list }) => {
+      list => {
         if (!alive) return
         setGroups(list)
-        list.forEach(g => api.getBoardRow(g.groupSsId, g.teachers, shrDay).then(row => setRow(g.groupSsId, row), () => setRow(g.groupSsId, null)))
+        const queue = [...list]
+        const next = () => { // 1件終わるたびに次を呼ぶ
+          const g = queue.shift()
+          if (!g || !alive) return
+          api.getBoardRow(g.groupSsId, g.teachers).then(row => setRow(g.groupSsId, row), () => setRow(g.groupSsId, null)).finally(next)
+        }
+        for (let i = 0; i < Math.min(MAX_PARALLEL, list.length); i++) next()
       },
       e => alive && setLoadError(e instanceof Error ? e.message : String(e)),
     )
+    api.getShrDay().then(day => alive && setShrDay(day), () => {})
     return () => { alive = false }
   }, [attempt])
 
@@ -35,7 +45,7 @@ export function TodayBoard({ onSelectGroup }: Props) {
       <div className="p-4 text-center text-lg">
         <p className="text-red-500 mb-2">読み込みに失敗しました: {loadError}</p>
         <button
-          onClick={() => { setLoadError(null); setGroups(null); setRows({}); setAttempt(a => a + 1) }}
+          onClick={() => { setLoadError(null); setGroups(null); setRows({}); setShrDay(false); setAttempt(a => a + 1) }}
           className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-4 py-2 rounded"
         >
           再読み込み
@@ -77,7 +87,7 @@ export function TodayBoard({ onSelectGroup }: Props) {
                     <td className={cell}>{dash(r.late)}</td>
                     <td className={cell}>{dash(r.earlyLeave)}</td>
                     <td className={cell}>{r.absentees.map(s => `${s.number} ${s.name}`).join('、')}</td>
-                    <td className={cell}>{r.unrecorded.join('、')}</td>
+                    <td className={cell}>{unrecordedWithShr(r, shrDay).join('、')}</td>
                     <td className={cell}>{r.noteCount > 0 ? r.noteCount : ''}</td>
                   </>
                 )}

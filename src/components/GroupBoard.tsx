@@ -117,7 +117,10 @@ export function GroupBoard({ groupSsId }: Props) {
               return (
                 <tr key={s.number} className={selRow === s.number ? 'bg-blue-100 dark:bg-blue-900/40' : ''}>
                   <td className={`${cellClass} text-gray-500 dark:text-gray-400 ${editable ? 'cursor-pointer' : ''}`} onClick={select}>{s.number}</td>
-                  <td className={`${cellClass} whitespace-nowrap ${editable ? 'cursor-pointer' : ''}`} onClick={select}>{s.name}</td>
+                  <td className={`${cellClass} whitespace-nowrap`}>
+                    {/* キーボードや読み上げでも選べるようにボタンにする（番号・SHR のセルを押しても同じ） */}
+                    <button type="button" disabled={!editable} onClick={select} className="text-left">{s.name}</button>
+                  </td>
                   {group.columns.map(c => {
                     const status = c.state === 'cancelled' ? null : c.cells[s.number]?.status ?? null
                     const faint = c.shr && c.state === 'unrecorded' && !status // 未記録の SHR で値の無い生徒は出席を薄く見せる（記録するまで確定しない）

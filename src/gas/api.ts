@@ -78,8 +78,9 @@ export const api = {
   saveAttendanceEdits: (id: string, edits: AttendanceEdit[]) =>
     run<void>('saveAttendanceEdits', id, edits),
   // 今日の出欠と SHR（サーバは Board.gs）。全校の表は、学年組の一覧のあと学年組ごとに getBoardRow を呼ぶ
-  getBoardGroups: () => run<{ shrDay: boolean; groups: BoardGroupRef[] }>('getBoardGroups'),
-  getBoardRow: (groupSsId: string, teachers: Record<string, string>, shrDay: boolean) => run<BoardRowData>('getBoardRow', groupSsId, teachers, shrDay),
+  getBoardGroups: () => run<BoardGroupRef[]>('getBoardGroups'),
+  getShrDay: () => run<boolean>('getShrDay'),
+  getBoardRow: (groupSsId: string, teachers: Record<string, string>) => run<BoardRowData>('getBoardRow', groupSsId, teachers),
   // google.script.run は null のプロパティを落とすので、未記録セルの status を null に戻す
   getBoardGroup: async (groupSsId: string) => {
     const group = await run<BoardGroup>('getBoardGroup', groupSsId)

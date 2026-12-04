@@ -259,17 +259,6 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   eq(create([], '2026-12-06'), false, '日曜は作らない')
   eq(create([], '2026-12-12'), true, '土曜は作る')
 
-  // 全校の表: SHR のある日（shrToCreate_ と同じ判定）に今日の SHR の列が無い学年組は、未記録に SHR を出す。学期の外では出さない
-  {
-    const lessonCol = { date: D, period: 2, subject: '英語', classId: 'c1', state: 'unrecorded', values: [] }
-    eq(unrecordedLessons_([], {}, create([], D)), ['SHR'], 'SHR の列が無い学年組で、SHR のある日 → 未記録に SHR')
-    eq(unrecordedLessons_([lessonCol], { c1: '田中' }, create([lessonCol], D)), ['SHR', '2限 英語（田中）'], 'SHR の列が無いとき SHR は先頭')
-    eq(unrecordedLessons_([], {}, create([], '2027-01-05')), [], '学期の外では SHR を出さない')
-    const done = { ...shr(row5(P)), state: 'recorded' }
-    eq(unrecordedLessons_([done], {}, create([done], D)), [], 'SHR が記録済みなら出さない')
-    eq(unrecordedLessons_([done], {}, true), [], 'SHR の列がある学年組には重ねて出さない')
-  }
-
   // 出席簿の見出しの時限 `SHR` を 0 として読む。クラスの列と並んでも、classId で SHR とクラスを見分けられる
   const grid = [
     ['日付', '', D, D, D], ['時限', '', 'SHR', '1', ''], ['科目', '', 'SHR', '数学', '数学'], ['クラスID', '', 'SHR', 'c1', 'c1'], ['状態', '', '未記録', '', ''],

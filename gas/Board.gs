@@ -52,14 +52,12 @@ function summarizeToday_(columns, students) {
   }
 }
 
-// 今日の未記録の授業（休講を除く）を時限順に「SHR」「2限 英語（田中）」の形で。teachers: クラスID → 担当教員（空なら科目だけ）。
-// shrDay: 今日が SHR のある日か。そうなのに今日の SHR の列が無いとき（担任がまだ学年組の画面を開いていない）も、先頭に「SHR」を出す
-function unrecordedLessons_(columns, teachers, shrDay) {
-  const missingShr = shrDay && !columns.some(c => c.classId === SHR_LABEL) ? [SHR_LABEL] : []
-  return missingShr.concat(columns
+// 今日の未記録の授業（休講を除く）を時限順に「SHR」「2限 英語（田中）」の形で。teachers: クラスID → 担当教員（空なら科目だけ）
+function unrecordedLessons_(columns, teachers) {
+  return columns
     .filter(c => c.state === 'unrecorded')
     .sort(byPeriod_)
-    .map(c => (c.period === 0 ? SHR_LABEL : `${c.period === null ? '時限？' : c.period + '限'} ${c.subject}${teachers[c.classId] ? `（${teachers[c.classId]}）` : ''}`)))
+    .map(c => (c.period === 0 ? SHR_LABEL : `${c.period === null ? '時限？' : c.period + '限'} ${c.subject}${teachers[c.classId] ? `（${teachers[c.classId]}）` : ''}`))
 }
 
 // アプリにクラスがある学年組を、学年組名の順に。[{ groupSsId, gradeClass, teachers: クラスID → 担当教員 }]
@@ -94,19 +92,35 @@ function readTodaySheet_(sheet, today) {
 
 const hasNote_ = note => String(note || '').trim() !== ''
 
-// 全校の表の行の元になる、学年組の一覧と、今日が SHR のある日か（予定はここで1回だけ読む）。
-// 学年組スプレッドシートは開かない（行の中身はクライアントが getBoardRow で学年組ごとに読む）
+// 全校の表の行の元になる、学年組の一覧。クラス一覧だけを読んで返す（学年組スプレッドシートも予定も読まないので、名前の行がすぐ出せる）。
+// 行の中身はクライアントが getBoardRow で学年組ごとに読む
 function getBoardGroups() {
-  const today = todayTokyo_()
-  const schedule = { closures: readClosures_(), holidays: holidaysBetween_(today, today), terms: readTerms_() }
-  return { shrDay: shrToCreate_([], today, schedule), groups: boardGroups_(listClasses()) }
+  return boardGroups_(listClasses())
 }
 
-// 全校の表の1行。teachers・shrDay は getBoardGroups が返したその学年組の担当教員と、今日が SHR のある日か
-function getBoardRow(groupSsId, teachers, shrDay) {
-  const { students, columns } = readTodaySheet_(getGroupSheet_(groupSsId), todayTokyo_())
-  const noteCount = columns.reduce((n, c) => n + c.notes.filter(hasNote_).length, 0)
-  return { ...summarizeToday_(columns, students), unrecorded: unrecordedLessons_(columns, teachers || {}, shrDay === true), noteCount }
+// 今日が SHR のある日か（shrToCreate_ と同じ判定）。予定（休業期間・祝日・学期）を読むので getBoardGroups とは別に呼ぶ。
+// 予定が読めなくても全校の表は開けるよう、読めなければ false（SHR の欄だけ出さない）
+function getShrDay() {
+  const today = todayTokyo_()
+  try {
+    return shrToCreate_([], today, { closures: readClosures_(), holidays: holidaysBetween_(today, today), terms: readTerms_() })
+  } catch (e) {
+    console.error('今日が SHR のある日か判定できませんでした（false として返します）: ' + e)
+    return false
+  }
+}
+
+// 全校の表の1行。teachers は getBoardGroups が返したその学年組の担当教員。
+// hasShr は今日の SHR の列があるか（無くて今日が SHR のある日なら、クライアントが未記録に SHR を足す）
+function getBoardRow(groupSsId, teachers) {
+  try {
+    const { students, columns } = readTodaySheet_(getGroupSheet_(groupSsId), todayTokyo_())
+    const noteCount = columns.reduce((n, c) => n + c.notes.filter(hasNote_).length, 0)
+    return { ...summarizeToday_(columns, students), unrecorded: unrecordedLessons_(columns, teachers || {}), hasShr: columns.some(c => c.classId === SHR_LABEL), noteCount }
+  } catch (e) {
+    console.error(`今日の出欠: ${groupSsId} を読めませんでした: ` + e) // 行が読めなかった理由をログに残す（クライアントには失敗として返る）
+    throw e
+  }
 }
 
 // 今日の SHR の列が無ければ、未記録で作る。読んだ今日の分（readTodaySheet_）を返す。

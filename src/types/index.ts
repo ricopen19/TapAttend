@@ -57,7 +57,7 @@ export interface AttendanceData {
 }
 
 // 今日の出欠。全校の表の学年組の一覧（担当教員はクラスID → 氏名）と、その1行分。
-// 行は学年組ごとに別々に読むので、未読は undefined、読めなかった行は failed。absent・late・earlyLeave は今日の値が誰にも無いとき null か未設定（「—」と出す）
+// absent・late・earlyLeave は今日の値が誰にも無いとき null か未設定（「—」と出す）
 export interface BoardGroupRef { groupSsId: string; gradeClass: string; teachers: Record<string, string> }
 export interface BoardRowData {
   enrolled: number
@@ -67,9 +67,9 @@ export interface BoardRowData {
   earlyLeave?: number | null
   absentees: Student[]
   unrecorded: string[]
+  hasShr: boolean // 今日の SHR の列があるか
   noteCount: number
 }
-export type BoardRow = BoardGroupRef & ({ failed: true } | ({ failed?: undefined } & BoardRowData))
 
 // 学年組の画面。columns は今日の列を時限順に（SHR を含む）。入力できるのは shr の列だけ。
 // notes は今日の全教科・SHR の備考（時限順・番号順。period が null は時限未設定。col は出席簿の列番号で、key に使う）
