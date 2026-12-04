@@ -8,6 +8,7 @@ interface Props {
   groupSsId: string
 }
 
+const cellClass = 'border border-gray-400 dark:border-gray-600 px-3 py-3'
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // 学年組の画面（T42）。今日の SHR の列に、担任が欠席連絡（欠席・公欠・忌引・出停など）を入れる。
@@ -32,13 +33,14 @@ export function GroupBoard({ groupSsId }: Props) {
 
   useEffect(() => { load() }, [load])
 
-  const lesson = group?.lesson ?? null
+  const shr = group?.columns.find(c => c.shr) ?? null
+  const lesson = group && shr ? { date: group.date, period: 0, state: shr.state } : null
   const editable = !isLocked && !busy && lesson !== null && lesson.state !== 'cancelled'
 
   const setStatus = (number: number, status: AttendanceStatus) => {
     if (!editable) return
-    const note = group?.cells[number]?.note ?? ''
-    setGroup(prev => prev && { ...prev, cells: { ...prev.cells, [number]: { status, note } } })
+    const note = shr?.cells[number]?.note ?? ''
+    setGroup(prev => prev && { ...prev, columns: prev.columns.map(c => (c.shr ? { ...c, cells: { ...c.cells, [number]: { status, note } } } : c)) })
     setSelRow(null)
     saveChain.current = saveChain.current
       .then(() => api.saveBoardEdits(groupSsId, [{ number, date: lesson.date, period: lesson.period, status, note }]))
@@ -92,31 +94,50 @@ export function GroupBoard({ groupSsId }: Props) {
       </div>
 
       {group.students.length === 0 && <p className="text-gray-400 text-center py-8">生徒がいません。</p>}
-      <ul className="border border-gray-400 dark:border-gray-600 rounded bg-white dark:bg-gray-800 divide-y divide-gray-300 dark:divide-gray-700">
-        {group.students.map(s => {
-          const status = group.cells[s.number]?.status ?? null
-          const faint = lesson?.state === 'unrecorded' && !status // 未記録の SHR で値の無い生徒は出席を薄く見せる（記録するまで確定しない）
-          const shown = status ?? (faint ? 'present' : null)
-          return (
-            <li key={s.number}>
-              <button
-                type="button"
-                disabled={!editable}
-                onClick={() => setSelRow(s.number)}
-                className={`w-full flex items-center gap-3 px-3 py-3 text-left min-h-[56px] ${selRow === s.number ? 'bg-blue-100 dark:bg-blue-900/40' : ''}`}
-              >
-                <span className="w-10 text-gray-500 dark:text-gray-400">{s.number}</span>
-                <span className="flex-1">{s.name}</span>
-                {shown && (
-                  <span className={`px-3 py-1 rounded font-medium ${STATUS_CONFIG[shown].color} ${faint ? 'opacity-40' : ''}`}>
-                    {STATUS_CONFIG[shown].symbol} {STATUS_CONFIG[shown].label}
-                  </span>
-                )}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
+      {/* 今日の1日分（SHR・1限・2限…）。入力できるのは SHR の列だけ。教科の列は読むだけ */}
+      <div className="overflow-x-auto">
+        <table className="border-collapse bg-white dark:bg-gray-800">
+          <thead>
+            <tr className="bg-gray-50 dark:bg-gray-700">
+              <th className={`${cellClass} text-left`}>番号</th>
+              <th className={`${cellClass} text-left`}>氏名</th>
+              {group.columns.map(c => (
+                <th key={c.col} className={`${cellClass} min-w-[84px] text-center font-medium ${c.state === 'unrecorded' ? 'bg-red-600 text-white' : ''}`}>
+                  <div>{periodLabel(c.period)}</div>
+                  {!c.shr && <div className="text-sm">{c.subject}</div>}
+                  {c.teacher && <div className="text-sm">{c.teacher}</div>}
+                  {c.state === 'cancelled' && <div className="text-sm font-bold">休講</div>}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {group.students.map(s => {
+              const select = () => editable && setSelRow(s.number)
+              return (
+                <tr key={s.number} className={selRow === s.number ? 'bg-blue-100 dark:bg-blue-900/40' : ''}>
+                  <td className={`${cellClass} text-gray-500 dark:text-gray-400 ${editable ? 'cursor-pointer' : ''}`} onClick={select}>{s.number}</td>
+                  <td className={`${cellClass} whitespace-nowrap ${editable ? 'cursor-pointer' : ''}`} onClick={select}>{s.name}</td>
+                  {group.columns.map(c => {
+                    const status = c.state === 'cancelled' ? null : c.cells[s.number]?.status ?? null
+                    const faint = c.shr && c.state === 'unrecorded' && !status // 未記録の SHR で値の無い生徒は出席を薄く見せる（記録するまで確定しない）
+                    const shown = status ?? (faint ? 'present' : null)
+                    return (
+                      <td key={c.col} className={`${cellClass} text-center ${c.shr && editable ? 'cursor-pointer' : ''}`} onClick={c.shr ? select : undefined}>
+                        {shown && (
+                          <span className={`px-2 py-1 rounded font-medium ${STATUS_CONFIG[shown].color} ${faint ? 'opacity-40' : ''}`}>
+                            {STATUS_CONFIG[shown].symbol}
+                          </span>
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
 
       <h2 className="font-bold mt-4 mb-1">今日の備考</h2>
       {group.notes.length === 0 ? (

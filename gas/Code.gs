@@ -633,6 +633,30 @@ function headerDate_(v) {
   return v instanceof Date ? (toYmd_(v) || '') : String(v).trim()
 }
 
+// 出席簿の A・B 列（番号・氏名）の行から生徒を作る。rows は見出し5行を除いた行（添字 index はその行の位置）
+function studentsOf_(rows) {
+  const students = []
+  rows.forEach((r, i) => {
+    if (r[0] !== '' && r[0] !== null) students.push({ number: Number(r[0]), name: String(r[1]), index: i })
+  })
+  return students
+}
+
+// 授業日の列1本。header は見出し5行のその列の値、values・notes は生徒の行ごと（notes が無ければ null）
+function lessonColumnOf_(col, header, values, notes) {
+  return {
+    col,
+    date: headerDate_(header[0]),
+    period: header[1] === '' ? null : header[1] === SHR_LABEL ? 0 : Number(header[1]),
+    subject: String(header[2]),
+    classId: String(header[3]),
+    stateRaw: String(header[4]).trim(),
+    state: lessonState_(String(header[4]).trim()),
+    values: values.map(String),
+    notes,
+  }
+}
+
 // 出席簿タブ全体を1回で読む。1学年組・1年で約1000列×40行の想定。
 // students[].index と columns[].values/notes の添字は、見出し5行を除いた行（0始まり）で揃っている。
 function readGroupSheet_(sheet, withNotes) {
@@ -640,27 +664,12 @@ function readGroupSheet_(sheet, withNotes) {
   const rows = sheet.getRange(1, 1, Math.max(sheet.getLastRow(), HEADER_ROWS), width).getValues() // 見出しは5行（状態は rows[4]）
   const body = rows.slice(HEADER_ROWS)
   const notes = withNotes && body.length > 0 ? sheet.getRange(HEADER_ROWS + 1, 1, body.length, width).getNotes() : null
-  const students = []
-  body.forEach((r, i) => {
-    if (r[0] !== '' && r[0] !== null) students.push({ number: Number(r[0]), name: String(r[1]), index: i })
-  })
   const columns = []
   for (let c = FIRST_LESSON_COL - 1; c < width; c++) {
-    const date = headerDate_(rows[0][c])
-    if (date === '') continue
-    columns.push({
-      col: c + 1,
-      date,
-      period: rows[1][c] === '' ? null : rows[1][c] === SHR_LABEL ? 0 : Number(rows[1][c]),
-      subject: String(rows[2][c]),
-      classId: String(rows[3][c]),
-      stateRaw: String(rows[4][c]).trim(),
-      state: lessonState_(String(rows[4][c]).trim()),
-      values: body.map(r => String(r[c])),
-      notes: notes ? notes.map(r => r[c]) : null,
-    })
+    if (headerDate_(rows[0][c]) === '') continue
+    columns.push(lessonColumnOf_(c + 1, rows.slice(0, HEADER_ROWS).map(r => r[c]), body.map(r => r[c]), notes ? notes.map(r => r[c]) : null))
   }
-  return { students, columns, bodyRows: body.length }
+  return { students: studentsOf_(body), columns, bodyRows: body.length }
 }
 
 // クライアント（src/types の LESSON_NOT_FOUND）がこの文言で再送の要否を見分ける。同じ文字列にしておくこと
