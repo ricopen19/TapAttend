@@ -22,7 +22,7 @@ export interface Student {
   name: string
 }
 
-// 授業日 = 日付＋時限。period が null は「時限未設定」（学年組出席簿への移行でしか生まれない）
+// 授業日 = 日付＋時限。period が null は「時限未設定」（学年組出席簿への移行でしか生まれない）、0 は SHR（1限より前。学年組の画面だけに出る）
 export interface Lesson {
   date: string // yyyy-MM-dd
   period: number | null
@@ -36,7 +36,7 @@ export interface LessonInfo extends Lesson { state: LessonState }
 export const lessonKey = (l: Lesson) => `${l.date}#${l.period ?? ''}`
 
 // 「12/2（水）3限」「12/2（水）時限？」の日付部分以外
-export const periodLabel = (period: number | null) => (period === null ? '時限？' : `${period}限`)
+export const periodLabel = (period: number | null) => (period === null ? '時限？' : period === 0 ? 'SHR' : `${period}限`)
 
 // 日付 → 時限の順（時限未設定は同じ日の最後）
 export const compareLessons = (a: Lesson, b: Lesson) =>
@@ -52,8 +52,24 @@ export interface AttendanceData {
   classId: string
   students: Student[]
   lessons: LessonInfo[]
-  inherited: Record<string, number[]> // 未記録の授業日の lessonKey -> 引き継ぎで欠席になる出席番号（薄い表示用）
+  inherited: Record<string, Record<number, AttendanceStatus>> // 未記録の授業日の lessonKey -> 引き継ぎで決まる出欠（出席番号 -> 状態。薄い表示用）
   records: Record<string, Record<number, AttendanceCell>> // lessonKey -> 出席番号 -> cell
+}
+
+// 今日の出欠（T42）。全校の表の1行。failed は、その学年組を読めなかった行
+export type BoardRow = { groupSsId: string; gradeClass: string } & (
+  | { failed: true }
+  | { failed?: undefined; enrolled: number; absent: number; late: number; earlyLeave: number; absentees: Student[]; noteCount: number }
+)
+
+// 学年組の画面（T42）。lesson は今日の SHR の列（学期の外・祝日などで作られていなければ null）、cells はその欠席連絡、
+// notes は今日の全教科・SHR の備考（時限順・番号順。period が null は時限未設定）
+export interface BoardNote { period: number | null; subject: string; number: number; name: string; note: string }
+export interface BoardGroup {
+  students: Student[]
+  lesson: LessonInfo | null
+  cells: Record<number, AttendanceCell>
+  notes: BoardNote[]
 }
 
 export interface AttendanceEdit extends Lesson {

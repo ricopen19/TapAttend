@@ -1,5 +1,5 @@
 import type { CountedLesson, Schedule } from '../utils/remainingLessons'
-import type { AttendanceData, AttendanceEdit, Lesson, SchoolClass, Student } from '../types'
+import type { AttendanceData, AttendanceEdit, AttendanceStatus, BoardGroup, BoardRow, Lesson, SchoolClass, Student } from '../types'
 
 interface GoogleScriptRunner {
   withSuccessHandler: (fn: (result: unknown) => void) => GoogleScriptRunner
@@ -64,8 +64,8 @@ export const api = {
     ]))
     return { ...data, lessons: data.lessons.map(l => ({ ...l, period: l.period ?? null })), records, inherited: data.inherited ?? {} }
   },
-  // 戻り値の absent は引き継ぎで欠席から始まる出席番号
-  addLesson: (id: string, period: number) => run<Lesson & { absent: number[] }>('addLesson', id, period),
+  // 戻り値の inherited は引き継ぎで決まる出欠（出席番号 -> 状態）。無い生徒は出席から始まる
+  addLesson: (id: string, period: number) => run<Lesson & { inherited: Record<number, AttendanceStatus> }>('addLesson', id, period),
   // 未記録の授業日を記録済みにする（空のセルはサーバが埋める。結果は読み直して受け取る）
   recordLesson: (id: string, lesson: Lesson) => run<void>('recordLesson', id, lesson.date, lesson.period),
   setLessonCancelled: (id: string, lesson: Lesson, cancelled: boolean) =>
@@ -77,4 +77,14 @@ export const api = {
     run<void>('updateLesson', id, from.date, from.period, to.date, to.period),
   saveAttendanceEdits: (id: string, edits: AttendanceEdit[]) =>
     run<void>('saveAttendanceEdits', id, edits),
+  // 今日の出欠と SHR（T42。サーバは Board.gs）
+  getBoard: () => run<BoardRow[]>('getBoard'),
+  // google.script.run は null のプロパティを落とすので、未記録セルの status を null に戻す
+  getBoardGroup: async (groupSsId: string) => {
+    const group = await run<BoardGroup>('getBoardGroup', groupSsId)
+    const cells = Object.fromEntries(Object.entries(group.cells).map(([n, cell]) => [n, { ...cell, status: cell.status ?? null }]))
+    return { ...group, cells, lesson: group.lesson ?? null }
+  },
+  saveBoardEdits: (groupSsId: string, edits: AttendanceEdit[]) => run<void>('saveBoardEdits', groupSsId, edits),
+  recordShr: (groupSsId: string, date: string) => run<void>('recordShr', groupSsId, date),
 }

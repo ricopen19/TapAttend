@@ -1,11 +1,12 @@
 // node scripts/groupSheet.check.mjs
-// Code.gs の純粋関数（引き継ぎ・授業日の自動作成）を、GAS の API なしで読み込んで検査する。
+// Code.gs・Board.gs の純粋関数（引き継ぎ・授業日の自動作成・今日の出欠・SHR）を、GAS の API なしで読み込んで検査する。
 import fs from 'node:fs'
 import vm from 'node:vm'
 
-const src = fs.readFileSync(new URL('../gas/Code.gs', import.meta.url), 'utf8')
-const { inheritedAbsentRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_ } = vm.runInNewContext(
-  src + '\n;({ inheritedAbsentRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_ })',
+// GAS は同じプロジェクトの .gs を1つの名前空間で読むので、つなげて1つのスクリプトとして評価する
+const src = ['Code.gs', 'Board.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
+const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_ } = vm.runInNewContext(
+  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_ })',
 )
 const { lessonsToCreate } = await import('../src/utils/remainingLessons.ts')
 
@@ -16,6 +17,8 @@ const eq = (actual, expected, label) => {
 }
 
 // --- 引き継ぎ ---
+// 行の添字だけ見る（値は下の「引き継ぎの値」で検査する）
+const inheritedAbsentRows_ = (columns, date, period) => inheritedRows_(columns, date, period).map(x => x.row)
 const col = (date, period, values) => ({ date, period, values })
 const D = '2026-12-07'
 const P = '○', A = '／'
@@ -29,8 +32,9 @@ eq(inheritedAbsentRows_([col(D, null, [P, P, A, P])], D, 2), [], '時限未設�
 eq(inheritedAbsentRows_([col('2026-12-04', 1, [P, P, A, P])], D, 2), [], '別の日')
 // 後の時限・同じ時限は元にしない
 eq(inheritedAbsentRows_([col(D, 3, [A, A, A, A]), col(D, 2, [A, A, A, A])], D, 2), [], '同じ・後の時限')
-// 遅刻・公欠などは引き継がない（欠席だけ）
-eq(inheritedAbsentRows_([col(D, 1, ['遅', '公', A, '忌'])], D, 2), [2], '欠席だけ')
+// 遅刻・早退は引き継がない。欠席・公欠・忌引・出停は引き継ぐ
+eq(inheritedAbsentRows_([col(D, 1, ['遅', '公', A, '忌', '停', '早', P])], D, 2), [1, 2, 3, 4], '遅刻・早退・出席は引き継がない')
+eq(inheritedRows_([col(D, 1, ['遅', '公', A, '忌', '停'])], D, 2), [{ row: 1, symbol: '公' }, { row: 2, symbol: A }, { row: 3, symbol: '忌' }, { row: 4, symbol: '停' }], '引き継ぐ値はそのまま')
 // 同じ時限に複数列（別クラス）: どれか1本で欠席なら欠席
 eq(inheritedAbsentRows_([col(D, 1, [A, P, P, P]), col(D, 1, [P, P, A, P])], D, 2), [0, 2], '同じ時限の複数列')
 // 前の時限のうち最も遅い時限だけを見る（1限の欠席は、2限があれば見ない）
@@ -135,6 +139,68 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   eq(backfillRange_([T1], '2026-08-01'), null, '最初の学期より前は範囲なし')
   eq(backfillRange_([], '2026-12-03'), null, '学期が1つも無い')
   eq(run('', '2026-12-03', [T1]), [], '時間割が空なら0コマ')
+}
+
+// --- 今日の出欠と SHR（T42）。2026-12-07 は月曜 ---
+{
+  const shr = values => ({ date: D, period: 0, classId: 'SHR', state: 'unrecorded', values })
+  const lesson = (period, values, state = 'recorded') => ({ date: D, period, classId: 'c1', state, values })
+  // 引き継ぎで決まる各生徒の初期値（行 0〜5 = 出席番号 1〜6）。引き継ぎが無ければ出席
+  const students = [0, 1, 2, 3, 4, 5].map(index => ({ number: index + 1, name: `生徒${index + 1}`, index }))
+  const initial = (columns, period) => students.map(s => inheritedSymbolOf_(inheritedRows_(columns, D, period), s.index))
+  const row5 = symbol => ['', '', '', '', symbol, '']
+  eq(initial([shr(row5(A))], 1), [P, P, P, P, A, P], 'SHR で5番が欠席 → 1限の5番は欠席、ほかは出席')
+  eq(initial([shr(['', '', '忌', '', '', ''])], 1), [P, P, '忌', P, P, P], 'SHR で3番が忌引 → 3番は忌引')
+  eq(initial([shr(['', '', '', '遅', '', ''])], 1), [P, P, P, P, P, P], 'SHR で4番が遅刻 → 4番は出席（遅刻は引き継がない）')
+  eq(initial([shr(row5(A)), lesson(1, row5('遅'))], 2), [P, P, P, P, P, P], 'SHR 欠席 → 1限で遅刻に上書き → 2限は出席')
+  eq(inheritedByNumber_(inheritedRows_([shr(['', '公', '', '', A, ''])], D, 1), students), { 2: 'official', 5: 'absent' }, 'クライアントへは 出席番号 → 状態')
+  eq(inheritedRows_([shr(row5(A))], D, 0), [], 'SHR（時限0）より前の列は無い')
+
+  const sum = (columns, ss = students) => summarizeToday_(columns, ss)
+  const who = ss => ss.map(s => s.number)
+  {
+    const r = sum([shr(row5(A)), lesson(1, row5('遅'))])
+    eq([r.enrolled, r.absent, r.late, r.earlyLeave, who(r.absentees)], [6, 0, 1, 0, []], '今日の状態: SHR 欠席、1限 遅刻 → 遅刻')
+  }
+  {
+    const r = sum([shr(row5('')), lesson(1, row5(P)), lesson(2, row5('早')), lesson(3, row5(A), 'cancelled')])
+    eq([r.absent, r.late, r.earlyLeave], [0, 0, 1], '今日の状態: SHR 空、1限 出席、2限 早退、3限 休講で欠席 → 早退（休講は除く）')
+  }
+  {
+    const r = sum([shr(row5('')), lesson(1, row5(''))])
+    eq([r.enrolled, r.absent, r.late, r.earlyLeave, r.absentees], [6, 0, 0, 0, []], '今日の状態: どの列にも値なし → 数えない（在籍には数える）')
+  }
+  {
+    const r = sum([shr(['', '', '公', '忌', '停', A]), lesson(1, ['', '', '', '', '', ''])])
+    eq([r.absent, who(r.absentees)], [1, [6]], '欠席に公欠・忌引・出停を含めない')
+  }
+  eq(sum([shr(row5(A))], [{ number: 5, name: '五', index: 4 }]).absentees, [{ number: 5, name: '五' }], '欠席者は番号と氏名')
+
+  // SHR の列を作るか。TERMS の中の月曜（12/7）は作る。既にあれば作らない（1本だけ）。学期の外・祝日・休業期間・日曜は作らない。試験期間は作る
+  const create = (columns, today, over = {}) => shrToCreate_(columns, today, { closures: [], holidays: [], terms: TERMS, ...over })
+  eq(create([], D), true, 'SHR が無い日は作る')
+  eq(create([shr(row5(''))], D), false, '同じ日に SHR が既にあれば作らない（2回呼んでも1本）')
+  eq(create([{ ...shr([]), date: '2026-12-04' }], D), true, '別の日の SHR は数えない')
+  eq(create([lesson(1, [])], D), true, '教科の列は SHR ではない')
+  eq(create([], '2027-01-05'), false, '学期の外は作らない')
+  eq(create([], D, { terms: [] }), false, '学期が未登録なら作らない')
+  eq(create([], D, { holidays: [{ date: D, name: '祝' }] }), false, '祝日は作らない')
+  eq(create([], D, { closures: [{ name: '休', start: D, end: D }] }), false, '休業期間は作らない')
+  eq(create([], '2026-12-06'), false, '日曜は作らない')
+  eq(create([], '2026-12-12'), true, '土曜は作る')
+
+  // 出席簿の見出しの時限 `SHR` を 0 として読む。クラスの列と並んでも、classId で SHR とクラスを見分けられる
+  const grid = [
+    ['日付', '', D, D, D], ['時限', '', 'SHR', '1', ''], ['科目', '', 'SHR', '数学', '数学'], ['クラスID', '', 'SHR', 'c1', 'c1'], ['状態', '', '未記録', '', ''],
+    [1, 'あ', A, P, ''],
+  ]
+  const sheet = {
+    getLastColumn: () => 5,
+    getLastRow: () => grid.length,
+    getRange: (r, c, nr, nc) => ({ getValues: () => grid.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc)) }),
+  }
+  const read = readGroupSheet_(sheet, false)
+  eq(read.columns.map(c => [c.period, c.classId, c.state]), [[0, 'SHR', 'unrecorded'], [1, 'c1', 'recorded'], [null, 'c1', 'recorded']], 'SHR は時限 0 で読む')
 }
 
 console.log('groupSheet: OK')

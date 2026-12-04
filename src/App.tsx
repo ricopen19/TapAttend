@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { ClassList } from './components/ClassList'
 import { AttendanceSheet } from './components/AttendanceSheet'
 import { StudentManager } from './components/StudentManager'
+import { TodayBoard } from './components/TodayBoard'
+import { GroupBoard } from './components/GroupBoard'
 import { useDarkMode } from './hooks/useDarkMode'
 import type { SchoolClass } from './types'
 
@@ -9,6 +11,8 @@ type Screen =
   | { type: 'home' }
   | { type: 'attendance'; classId: string; className: string; cls: SchoolClass }
   | { type: 'students'; classId: string; className: string }
+  | { type: 'board' }
+  | { type: 'group'; groupSsId: string; gradeClass: string }
 
 function App() {
   const [screen, setScreen] = useState<Screen>({ type: 'home' })
@@ -19,7 +23,7 @@ function App() {
       <header className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 py-3 flex items-center gap-3">
         {screen.type !== 'home' && (
           <button
-            onClick={() => setScreen({ type: 'home' })}
+            onClick={() => setScreen(screen.type === 'group' ? { type: 'board' } : { type: 'home' })}
             className="text-blue-600 dark:text-blue-400 text-sm"
           >
             ← 戻る
@@ -29,6 +33,8 @@ function App() {
           {screen.type === 'home' && 'TapAttend'}
           {screen.type === 'attendance' && screen.className}
           {screen.type === 'students' && `${screen.className} - 生徒管理`}
+          {screen.type === 'board' && '今日の出欠'}
+          {screen.type === 'group' && `${screen.gradeClass} 欠席連絡`}
         </h1>
         <button
           onClick={toggleDark}
@@ -48,6 +54,7 @@ function App() {
             onManageStudents={(id, name) =>
               setScreen({ type: 'students', classId: id, className: name })
             }
+            onOpenBoard={() => setScreen({ type: 'board' })}
           />
         )}
         {screen.type === 'attendance' && (
@@ -56,6 +63,10 @@ function App() {
         {screen.type === 'students' && (
           <StudentManager classId={screen.classId} />
         )}
+        {screen.type === 'board' && (
+          <TodayBoard onSelectGroup={(groupSsId, gradeClass) => setScreen({ type: 'group', groupSsId, gradeClass })} />
+        )}
+        {screen.type === 'group' && <GroupBoard groupSsId={screen.groupSsId} />}
       </main>
     </div>
   )
