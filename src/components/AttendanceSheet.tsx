@@ -2,10 +2,12 @@ import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { api, type BackfillPreview } from '../gas/api'
 import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, LessonInfo, SchoolClass } from '../types'
 import { RemainingLessons } from './RemainingLessons'
-import { STATUS_CONFIG, STATUS_CYCLE, EXCLUDED_FROM_TOTAL, LESSON_NOT_FOUND, LESSON_STATE_CHANGED, lessonKey, periodLabel, compareLessons } from '../types'
+import { STATUS_CONFIG, STATUS_CYCLE, LESSON_NOT_FOUND, LESSON_STATE_CHANGED, lessonKey, periodLabel, compareLessons } from '../types'
 import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
 import { formatLesson } from '../utils/remainingLessons'
 import { collectNotes, hasNote } from '../utils/noteList'
+import { useSchedule } from '../hooks/useSchedule'
+import { absenceHours, csvFileName, csvLine, defaultPeriod, lessonsIn, outsideTermCount, periodOptions, statsOf } from '../utils/termStats'
 
 interface Props {
   classId: string
@@ -33,6 +35,8 @@ const isStaleLesson = (e: unknown) => e instanceof Error && (e.message.includes(
 const editKey = (e: AttendanceEdit) => `${e.number}-${lessonKey(e)}`
 
 export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props) {
+  const { schedule } = useSchedule()
+  const [pickedPeriod, setPickedPeriod] = useState<string | null>(null) // 選んだ期間。覚えない（開くたびに今の学期）
   const [data, setDataRaw] = useState<AttendanceData | null>(() => attendanceCache.get(classId) ?? null)
   const setData = (value: AttendanceData | null | ((prev: AttendanceData | null) => AttendanceData | null)) => {
     setDataRaw(prev => {
@@ -299,27 +303,12 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     setNoteTarget(null)
   }
 
-  const getStudentStats = (number: number) => {
-    if (!data) return { total: 0, present: 0, absent: 0, late: 0, earlyLeave: 0, official: 0, suspensionMourning: 0, rate: 0 }
-    let total = 0, present = 0, absent = 0, late = 0, earlyLeave = 0, official = 0, suspensionMourning = 0
-    for (const lesson of data.lessons) {
-      if (lesson.state === 'cancelled') continue // 休講は集計に入れない
-      const rec = data.records[lessonKey(lesson)]?.[number]
-      if (!rec?.status) continue
-      if (EXCLUDED_FROM_TOTAL.includes(rec.status)) {
-        if (rec.status === 'official') official++
-        if (rec.status === 'mourning' || rec.status === 'suspension') suspensionMourning++
-        continue
-      }
-      total++
-      if (rec.status === 'present') present++
-      if (rec.status === 'absent') absent++
-      if (rec.status === 'late') late++
-      if (rec.status === 'earlyLeave') earlyLeave++
-    }
-    const rate = total > 0 ? Math.round((present / total) * 1000) / 10 : 0
-    return { total, present, absent, late, earlyLeave, official, suspensionMourning, rate }
-  }
+  // 集計・表・CSV は選んだ期間（学期または年度）の授業日だけ。未記録の数・残り授業回数・授業日の追加は期間に関係しない
+  const periods = periodOptions(schedule?.terms ?? [])
+  const period = periods.find(p => p.name === pickedPeriod) ?? defaultPeriod(periods, todayYmd())
+  const shownLessons = data ? lessonsIn(data.lessons, period) : []
+  const outsideCount = data && period.start !== null ? outsideTermCount(data.lessons, periods) : 0
+  const getStudentStats = (number: number) => statsOf(shownLessons, data?.records ?? {}, number)
 
   const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土']
 
@@ -363,10 +352,10 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   }
 
   const selLesson = data?.lessons.find(l => lessonKey(l) === selCol) ?? null
-  const sortedLessons = data ? [...data.lessons].sort(compareLessons) : []
+  const sortedLessons = [...shownLessons].sort(compareLessons)
   // 「12/2（水）3限」「12/2（水）時限？」
   // 今日より前で未記録の授業日（今日の未記録は数えない）
-  const overdueCount = sortedLessons.filter(l => l.state === 'unrecorded' && l.date < todayYmd()).length
+  const overdueCount = (data?.lessons ?? []).filter(l => l.state === 'unrecorded' && l.date < todayYmd()).length
   const lessonLabel = (l: Lesson) => `${formatDate(l.date)}（${formatWeekday(l.date)}）${periodLabel(l.period)}`
 
   const notes = data ? collectNotes(data) : []
@@ -381,17 +370,14 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         const rec = data.records[lessonKey(l)]?.[s.number]
         return l.state !== 'cancelled' && rec?.status ? STATUS_CONFIG[rec.status].symbol : ''
       })
-      // 欠課時数 = 実欠席 + (遅刻+早退)を3回で1回換算した分
-      const kaKaJisuu = stats.absent + Math.floor((stats.late + stats.earlyLeave) / 3)
-      return [s.number, s.name, ...statuses, stats.present, kaKaJisuu, stats.late, stats.earlyLeave, stats.official, stats.suspensionMourning, `${stats.rate}%`]
+      return [s.number, s.name, ...statuses, stats.present, absenceHours(stats), stats.late, stats.earlyLeave, stats.official, stats.suspensionMourning, `${stats.rate}%`]
     })
-    const csv = [header, ...rows].map(row => row.join(',')).join('\n')
+    const csv = [header, ...rows].map(csvLine).join('\n')
     const blob = new Blob([BOM + csv], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    const safeClassName = classNameLabel.replace(/[/\\:*?"<>|]/g, '_')
-    a.download = `attendance_${safeClassName}_${new Date().toISOString().slice(0, 10)}.csv`
+    a.download = csvFileName(classNameLabel, period.name, new Date())
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -437,6 +423,19 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   return (
     <div className={`p-2 ${isLocked ? '' : 'pb-72'}`}>
       <RemainingLessons timetable={cls.timetable} gradeClass={cls.gradeClass} className="block mb-1" />
+      {/* 期間の切り替え（学期・年度）。選んだ期間の授業日の列と集計だけを出す */}
+      <div className="flex gap-2 mb-2 flex-wrap items-center">
+        {periods.map(p => (
+          <button
+            key={p.name}
+            onClick={() => setPickedPeriod(p.name)}
+            className={`px-4 py-2 rounded text-lg font-medium border ${p.name === period.name ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600 dark:text-gray-300'}`}
+          >
+            {p.name}
+          </button>
+        ))}
+        {outsideCount > 0 && <span className="text-lg text-amber-700 dark:text-amber-300">学期の外 {outsideCount}コマ（年度で集計）</span>}
+      </div>
       {overdueCount > 0 && <p className="text-lg font-bold text-red-600 dark:text-red-400 mb-1">未記録 {overdueCount}コマ</p>}
       {/* ツールバー */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
