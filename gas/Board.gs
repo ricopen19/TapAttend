@@ -52,12 +52,14 @@ function summarizeToday_(columns, students) {
   }
 }
 
-// 今日の未記録の授業（休講を除く）を時限順に「SHR」「2限 英語（田中）」の形で。teachers: クラスID → 担当教員（空なら科目だけ）
-function unrecordedLessons_(columns, teachers) {
-  return columns
+// 今日の未記録の授業（休講を除く）を時限順に「SHR」「2限 英語（田中）」の形で。teachers: クラスID → 担当教員（空なら科目だけ）。
+// shrDay: 今日が SHR のある日か。そうなのに今日の SHR の列が無いとき（担任がまだ学年組の画面を開いていない）も、先頭に「SHR」を出す
+function unrecordedLessons_(columns, teachers, shrDay) {
+  const missingShr = shrDay && !columns.some(c => c.classId === SHR_LABEL) ? [SHR_LABEL] : []
+  return missingShr.concat(columns
     .filter(c => c.state === 'unrecorded')
     .sort(byPeriod_)
-    .map(c => (c.period === 0 ? SHR_LABEL : `${c.period === null ? '時限？' : c.period + '限'} ${c.subject}${teachers[c.classId] ? `（${teachers[c.classId]}）` : ''}`))
+    .map(c => (c.period === 0 ? SHR_LABEL : `${c.period === null ? '時限？' : c.period + '限'} ${c.subject}${teachers[c.classId] ? `（${teachers[c.classId]}）` : ''}`)))
 }
 
 // アプリにクラスがある学年組を、学年組名の順に。[{ groupSsId, gradeClass, teachers: クラスID → 担当教員 }]
@@ -92,16 +94,19 @@ function readTodaySheet_(sheet, today) {
 
 const hasNote_ = note => String(note || '').trim() !== ''
 
-// 全校の表の行の元になる、学年組の一覧。学年組スプレッドシートは開かない（行の中身はクライアントが getBoardRow で学年組ごとに読む）
+// 全校の表の行の元になる、学年組の一覧と、今日が SHR のある日か（予定はここで1回だけ読む）。
+// 学年組スプレッドシートは開かない（行の中身はクライアントが getBoardRow で学年組ごとに読む）
 function getBoardGroups() {
-  return boardGroups_(listClasses())
+  const today = todayTokyo_()
+  const schedule = { closures: readClosures_(), holidays: holidaysBetween_(today, today), terms: readTerms_() }
+  return { shrDay: shrToCreate_([], today, schedule), groups: boardGroups_(listClasses()) }
 }
 
-// 全校の表の1行。teachers は getBoardGroups が返したその学年組の担当教員
-function getBoardRow(groupSsId, teachers) {
+// 全校の表の1行。teachers・shrDay は getBoardGroups が返したその学年組の担当教員と、今日が SHR のある日か
+function getBoardRow(groupSsId, teachers, shrDay) {
   const { students, columns } = readTodaySheet_(getGroupSheet_(groupSsId), todayTokyo_())
   const noteCount = columns.reduce((n, c) => n + c.notes.filter(hasNote_).length, 0)
-  return { ...summarizeToday_(columns, students), unrecorded: unrecordedLessons_(columns, teachers || {}), noteCount }
+  return { ...summarizeToday_(columns, students), unrecorded: unrecordedLessons_(columns, teachers || {}, shrDay === true), noteCount }
 }
 
 // 今日の SHR の列が無ければ、未記録で作る。読んだ今日の分（readTodaySheet_）を返す。

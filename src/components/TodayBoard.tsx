@@ -20,10 +20,10 @@ export function TodayBoard({ onSelectGroup }: Props) {
     let alive = true
     const setRow = (groupSsId: string, row: BoardRowData | null) => alive && setRows(prev => ({ ...prev, [groupSsId]: row }))
     api.getBoardGroups().then(
-      list => {
+      ({ shrDay, groups: list }) => {
         if (!alive) return
         setGroups(list)
-        list.forEach(g => api.getBoardRow(g.groupSsId, g.teachers).then(row => setRow(g.groupSsId, row), () => setRow(g.groupSsId, null)))
+        list.forEach(g => api.getBoardRow(g.groupSsId, g.teachers, shrDay).then(row => setRow(g.groupSsId, row), () => setRow(g.groupSsId, null)))
       },
       e => alive && setLoadError(e instanceof Error ? e.message : String(e)),
     )
