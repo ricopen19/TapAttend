@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { api } from './gas/api'
 import { ClassList } from './components/ClassList'
 import { AttendanceSheet } from './components/AttendanceSheet'
 import { StudentManager } from './components/StudentManager'
@@ -17,6 +18,9 @@ type Screen =
 function App() {
   const [screen, setScreen] = useState<Screen>({ type: 'home' })
   const { isDark, toggle: toggleDark } = useDarkMode()
+  // T40 スパイク: executeAs USER_DEPLOYING のまま操作者のメールが取れるかを確かめる表示。本人のアドレスだけが出る
+  const [myEmail, setMyEmail] = useState<string | null>(null)
+  useEffect(() => { api.getMyEmail().then(setMyEmail, () => setMyEmail('')) }, [])
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900 dark:text-gray-100">
@@ -68,6 +72,9 @@ function App() {
         )}
         {screen.type === 'group' && <GroupBoard groupSsId={screen.groupSsId} />}
       </main>
+      {myEmail !== null && (
+        <footer className="px-4 py-6 text-xs text-gray-400">ログイン中：{myEmail || '（取得できませんでした）'}</footer>
+      )}
     </div>
   )
 }

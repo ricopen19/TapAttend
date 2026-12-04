@@ -92,4 +92,6 @@ export const api = {
   },
   saveBoardEdits: (groupSsId: string, edits: AttendanceEdit[]) => run<void>('saveBoardEdits', groupSsId, edits),
   recordShr: (groupSsId: string, date: string) => run<void>('recordShr', groupSsId, date),
+  // T40 スパイク: 操作者のメールアドレスが取れるか（取れなければ空文字）
+  getMyEmail: () => run<string>('getMyEmail'),
 }
