@@ -15,6 +15,7 @@
 //   「出席簿」タブ1枚が学年組出席簿（出欠データの正本）。見出し5行（日付 / 時限 / 科目 / クラスID / 状態）、
 //   6行目から生徒（A列=出席番号, B列=氏名）、C列以降=授業日の列（1列=1クラスの1授業日、日付＋時限）。
 //   セルの値=出欠記号、セルのノート=その日の備考。見出しはすべて書式なしテキスト。
+//   時限の見出しが `SHR`、クラスIDが `SHR` の列は、担任の欠席連絡（T42、Board.gs）。時限 0 として読み、どのクラスにも属さない。
 //   「状態」行: 空=記録済み、`未記録`（自動作成した授業日。先生が「記録」で確定させる）、`休講`。
 //   番号・氏名はクラス作成時と「名簿を再取り込み」（syncRoster）のときだけ名簿マスタから取り込む（学年組の全クラスに効く）。
 //   1つのスプレッドシートが学年組全体×1年分に膨れ上がらないよう、学年組単位でファイルを分けている。
@@ -53,6 +54,11 @@ const SYMBOL_TO_STATUS = Object.keys(STATUS_TO_SYMBOL).reduce((acc, status) => {
   return acc
 }, {})
 
+// 引き継ぐ値（遅刻・早退は引き継がない）
+const INHERITED_SYMBOLS = ['absent', 'official', 'mourning', 'suspension'].map(status => STATUS_TO_SYMBOL[status])
+// SHR の列は見出しの時限・科目・クラス ID をこの文字列にする。時限は 0（1限より前）として扱う（T42）
+const SHR_LABEL = 'SHR'
+
 function symbolToStatus_(symbol) {
   return SYMBOL_TO_STATUS[symbol] || 'present'
 }
@@ -69,21 +75,36 @@ function lessonKey_(date, period) {
   return date + '#' + (period === null ? '' : period)
 }
 
-// 引き継ぎ: 生徒（行）ごとに、同じ日で新しい授業日より前の時限の列（どのクラスでもよい）のうち、その生徒のセルに
-// 値が入っている最も遅い時限を探し、そこが欠席なら引き継ぐ（同じ時限に複数列あればどれか1本で欠席なら欠席）。
-// 休講の列と時限未設定の列は元にしない。未記録の列でも、先生が値を入れたセルは元になる（空のセルは何もないものとして飛ばす）。
-// columns: [{ date, period, state?, values }]（values は生徒の行ごとの出欠記号）。戻り値は行の添字（昇順）。
-function inheritedAbsentRows_(columns, date, period) {
-  const before = columns.filter(c => c.date === date && c.period !== null && c.period < period && c.state !== 'cancelled')
-  const rows = []
-  for (let i = 0; i < Math.max(0, ...before.map(c => c.values.length)); i++) {
-    const filled = before.filter(c => c.values[i] !== '')
-    if (filled.length === 0) continue
+// 生徒（行）ごとに、休講の列と時限未設定の列を除いた列のうち、その生徒のセルに値が入っている最も遅い時限の記号（値が無ければ ''）。
+// 同じ時限に複数列あれば、引き継ぐ値（欠席・公欠・忌引・出停）→ 遅刻・早退 → 出席 の順に優先する（列の並び順には頼らない）。未記録の列でも、値の入ったセルは元になる（空のセルは飛ばす）。
+// columns: [{ period, state?, values }]（values は生徒の行ごとの出欠記号）。rows は行の数
+function latestSymbols_(columns, rows) {
+  const usable = columns.filter(c => c.period !== null && c.state !== 'cancelled')
+  return Array.from({ length: rows }, (_, i) => {
+    const filled = usable.filter(c => c.values[i] !== '')
+    if (filled.length === 0) return ''
     const latest = Math.max(...filled.map(c => c.period))
-    if (filled.some(c => c.period === latest && c.values[i] === STATUS_TO_SYMBOL.absent)) rows.push(i)
-  }
-  return rows
+    const symbols = filled.filter(c => c.period === latest).map(c => c.values[i])
+    const rank = s => (INHERITED_SYMBOLS.includes(s) ? 0 : s === STATUS_TO_SYMBOL.late || s === STATUS_TO_SYMBOL.earlyLeave ? 1 : 2)
+    return symbols.reduce((best, s) => (rank(s) < rank(best) ? s : best))
+  })
 }
+
+// 引き継ぎ: 同じ日で新しい授業日（period）より前の時限の列（SHR を含む、どのクラスでもよい）のうち、生徒ごとに値の入った最も遅い時限の値が
+// 欠席・公欠・忌引・出停なら、その値を引き継ぐ。columns: [{ date, period, state?, values }]。戻り値は [{ row, symbol }]（行の添字の昇順）。
+function inheritedRows_(columns, date, period) {
+  const before = columns.filter(c => c.date === date && c.period !== null && c.period < period)
+  return latestSymbols_(before, Math.max(0, ...before.map(c => c.values.length)))
+    .map((symbol, row) => ({ row, symbol }))
+    .filter(x => INHERITED_SYMBOLS.includes(x.symbol))
+}
+
+// 引き継ぎの値を行の添字から引く。無ければ出席
+const inheritedSymbolOf_ = (inherited, row) => (inherited.find(x => x.row === row) || { symbol: STATUS_TO_SYMBOL.present }).symbol
+
+// クライアントへ返す形: 引き継ぎで決まる出欠（出席番号 → 状態）。引き継ぐ生徒だけ入れる
+const inheritedByNumber_ = (inherited, students) =>
+  Object.fromEntries(students.flatMap(s => inherited.filter(x => x.row === s.index).map(x => [s.number, SYMBOL_TO_STATUS[x.symbol]])))
 
 // 授業日の状態（出席簿の見出し5行目）。空=記録済み。クライアントには recorded / unrecorded / cancelled で渡す
 // 休講は、休講にする前の状態を残す（戻すときに元の状態へ戻すため）: 記録済みから `休講`、未記録から `休講:未記録`
@@ -630,7 +651,7 @@ function readGroupSheet_(sheet, withNotes) {
     columns.push({
       col: c + 1,
       date,
-      period: rows[1][c] === '' ? null : Number(rows[1][c]),
+      period: rows[1][c] === '' ? null : rows[1][c] === SHR_LABEL ? 0 : Number(rows[1][c]),
       subject: String(rows[2][c]),
       classId: String(rows[3][c]),
       stateRaw: String(rows[4][c]).trim(),
@@ -797,7 +818,7 @@ function backfillLessons(id) {
   })
 }
 
-// 返す lessons[].state は recorded / unrecorded / cancelled。inherited は未記録の授業日ごとの「引き継ぎで欠席になる出席番号」
+// 返す lessons[].state は recorded / unrecorded / cancelled。inherited は未記録の授業日ごとの「引き継ぎで決まる出欠（出席番号 → 状態）」
 // （クライアントは他クラスの列を持たないのでサーバが返す）。授業日の自動作成もここで行うが、失敗しても出席簿は開けるようにする。
 function getAttendanceData(id) {
   const today = todayTokyo_()
@@ -824,8 +845,7 @@ function getAttendanceData(id) {
     })
     records[lessonKey_(c.date, c.period)] = cells
     if (c.state === 'unrecorded' && c.period !== null) {
-      const rows = new Set(inheritedAbsentRows_(columns, c.date, c.period))
-      inherited[lessonKey_(c.date, c.period)] = students.filter(s => rows.has(s.index)).map(s => s.number)
+      inherited[lessonKey_(c.date, c.period)] = inheritedByNumber_(inheritedRows_(columns, c.date, c.period), students)
     }
   })
   return {
@@ -837,23 +857,25 @@ function getAttendanceData(id) {
   }
 }
 
-// 未記録の授業日を記録済みにする。その時点の引き継ぎを反映して空のセルを埋める（引き継ぎの生徒は欠席、ほかは出席）。
+// 未記録の授業日を記録済みにする。その時点の引き継ぎを反映して空のセルを埋める（引き継ぎの生徒はその値、ほかは出席）。
 // 先生が付けた値のあるセルはそのまま残す。未記録でなければ（他の端末で記録・休講にされた）エラー。クライアントは読み直す。
+// 呼び出し側が withLock_ の中で呼ぶ（SHR の記録は Board.gs の recordShr）。
+function recordLessonIn_(sheet, id, date, period) {
+  const { students, columns } = readGroupSheet_(sheet, false)
+  const col = findLessonCol_(columns, id, date, period)
+  if (!col) throw new Error(LESSON_NOT_FOUND)
+  if (col.state !== 'unrecorded') throw new Error(LESSON_STATE_CHANGED)
+  const inherited = col.period === null ? [] : inheritedRows_(columns, col.date, col.period)
+  if (col.values.length > 0) {
+    const isStudent = new Set(students.map(s => s.index))
+    const cells = col.values.map((v, i) => [v === '' && isStudent.has(i) ? inheritedSymbolOf_(inherited, i) : v])
+    sheet.getRange(HEADER_ROWS + 1, col.col, cells.length, 1).setValues(cells)
+  }
+  sheet.getRange(HEADER_ROWS, col.col).setValue('') // 状態 → 記録済み（最後に書く。途中で失敗したらもう一度記録できる）
+}
+
 function recordLesson(id, date, period) {
-  withLock_(() => {
-    const sheet = getClassSheet_(id)
-    const { students, columns } = readGroupSheet_(sheet, false)
-    const col = findLessonCol_(columns, id, date, period)
-    if (!col) throw new Error(LESSON_NOT_FOUND)
-    if (col.state !== 'unrecorded') throw new Error(LESSON_STATE_CHANGED)
-    const absentRows = new Set(col.period === null ? [] : inheritedAbsentRows_(columns, col.date, col.period))
-    if (col.values.length > 0) {
-      const isStudent = new Set(students.map(s => s.index))
-      const cells = col.values.map((v, i) => [v === '' && isStudent.has(i) ? (absentRows.has(i) ? STATUS_TO_SYMBOL.absent : STATUS_TO_SYMBOL.present) : v])
-      sheet.getRange(HEADER_ROWS + 1, col.col, cells.length, 1).setValues(cells)
-    }
-    sheet.getRange(HEADER_ROWS, col.col).setValue('') // 状態 → 記録済み（最後に書く。途中で失敗したらもう一度記録できる）
-  })
+  withLock_(() => recordLessonIn_(getClassSheet_(id), id, date, period))
 }
 
 // 休講にする／戻す。休講にする前の状態を状態の値に残し、戻すときはそれに戻す。すでにその状態なら何もしない
@@ -870,8 +892,8 @@ function setLessonCancelled(id, date, period, cancelled) {
   })
 }
 
-// 今日の授業日を period 限で追加する。初期値は全員出席だが、同じ学年組・同じ日の前の時限で欠席の生徒は欠席にする（引き継ぎ）。
-// 戻り値の absent は欠席から始まる出席番号（クライアントが画面のデータを手元で更新する）。
+// 今日の授業日を period 限で追加する。初期値は全員出席だが、同じ学年組・同じ日の前の時限で欠席・公欠・忌引・出停の生徒はその値にする（引き継ぎ）。
+// 戻り値の inherited は引き継ぎで決まる出欠（出席番号 → 状態。クライアントが画面のデータを手元で更新する）。
 // 他教員の同時操作は操作後に読み直さないため反映されない（画面を開き直せば正しくなる）。
 function addLesson(id, period) {
   const p = Number(period)
@@ -883,17 +905,17 @@ function addLesson(id, period) {
     const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd')
     if (findLessonCol_(columns, id, today, p)) throw new Error(`今日の${p}限の授業日は既にあります。`)
 
-    const absentRows = new Set(inheritedAbsentRows_(columns, today, p))
+    const inherited = inheritedRows_(columns, today, p)
     const isStudent = new Set(students.map(s => s.index))
     const col = Math.max(sheet.getLastColumn(), FIRST_LESSON_COL - 1) + 1
     ensureSize_(sheet, HEADER_ROWS + bodyRows, col)
     sheet.getRange(1, col, HEADER_ROWS - 1, 1).setNumberFormat('@').setValues([[today], [String(p)], [classInfo.subject], [id]])
     if (bodyRows > 0) {
       const cells = Array.from({ length: bodyRows }, (_, i) =>
-        [!isStudent.has(i) ? '' : absentRows.has(i) ? STATUS_TO_SYMBOL.absent : STATUS_TO_SYMBOL.present])
+        [!isStudent.has(i) ? '' : inheritedSymbolOf_(inherited, i)])
       sheet.getRange(HEADER_ROWS + 1, col, bodyRows, 1).setValues(cells)
     }
-    return { date: today, period: p, absent: students.filter(s => absentRows.has(s.index)).map(s => s.number) }
+    return { date: today, period: p, inherited: inheritedByNumber_(inherited, students) }
   })
 }
 
@@ -922,24 +944,26 @@ function updateLesson(id, oldDate, oldPeriod, newDate, newPeriod) {
 
 // edits: [{ number, date, period, status, note }]
 // 戻り値なし: クライアントは楽観的更新済みで、保存後のフル再取得は使っていない。
-function saveAttendanceEdits(id, edits) {
-  withLock_(() => {
-    const sheet = getClassSheet_(id)
-    const { students, columns } = readGroupSheet_(sheet, false)
-    const rowByNumber = new Map(students.map(s => [s.number, s.index]))
+// 呼び出し側が withLock_ の中で呼ぶ（学年組の画面の欠席連絡は Board.gs の saveBoardEdits）。
+function saveEditsIn_(sheet, id, edits) {
+  const { students, columns } = readGroupSheet_(sheet, false)
+  const rowByNumber = new Map(students.map(s => [s.number, s.index]))
 
-    // 1件でも列が無ければ、何も書かずに止める（他の教員が授業日を消した・直した場合）
-    const targets = edits.map(edit => ({ edit, col: findLessonCol_(columns, id, edit.date, edit.period) }))
-    if (targets.some(t => !t.col)) throw new Error(LESSON_NOT_FOUND)
-    if (targets.some(t => t.col.state === 'cancelled')) throw new Error(LESSON_STATE_CHANGED) // 休講の列には書かない
+  // 1件でも列が無ければ、何も書かずに止める（他の教員が授業日を消した・直した場合）
+  const targets = edits.map(edit => ({ edit, col: findLessonCol_(columns, id, edit.date, edit.period) }))
+  if (targets.some(t => !t.col)) throw new Error(LESSON_NOT_FOUND)
+  if (targets.some(t => t.col.state === 'cancelled')) throw new Error(LESSON_STATE_CHANGED) // 休講の列には書かない
 
-    // 列ごとに読んでまとめ書きする形も試したが、実行時間の揺れ（同じコードで1〜3秒）に埋もれて差を確認できなかったため、単純なこの形にしている。
-    targets.forEach(({ edit, col }) => {
-      const index = rowByNumber.get(edit.number)
-      if (index === undefined) return
-      const range = sheet.getRange(HEADER_ROWS + 1 + index, col.col)
-      range.setValue(STATUS_TO_SYMBOL[edit.status] || '')
-      range.setNote(edit.note || '')
-    })
+  // 列ごとに読んでまとめ書きする形も試したが、実行時間の揺れ（同じコードで1〜3秒）に埋もれて差を確認できなかったため、単純なこの形にしている。
+  targets.forEach(({ edit, col }) => {
+    const index = rowByNumber.get(edit.number)
+    if (index === undefined) return
+    const range = sheet.getRange(HEADER_ROWS + 1 + index, col.col)
+    range.setValue(STATUS_TO_SYMBOL[edit.status] || '')
+    range.setNote(edit.note || '')
   })
+}
+
+function saveAttendanceEdits(id, edits) {
+  withLock_(() => saveEditsIn_(getClassSheet_(id), id, edits))
 }

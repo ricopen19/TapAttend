@@ -99,7 +99,7 @@ export function remainingLessons(
   return { kind: 'ok', count: lessons.length, examName: exam.name, lessons, skipped }
 }
 
-const formatMd = (ymd: string) =>
+export const formatMd = (ymd: string) =>
   `${+ymd.slice(5, 7)}/${+ymd.slice(8, 10)}（${'日月火水木金土'[new Date(toUtc(ymd)).getUTCDay()]}）`
 
 // 内訳の1行ぶん: 「12/3（木）2限」

@@ -7,6 +7,7 @@ import { TimetableGrid } from './TimetableGrid'
 interface Props {
   onSelectClass: (c: SchoolClass) => void
   onManageStudents: (id: string, name: string) => void
+  onOpenBoard: () => void
 }
 
 const displayName = (c: SchoolClass) => `${c.gradeClass} ${c.subject}`
@@ -20,7 +21,7 @@ const isSubmitEnter = (e: KeyboardEvent) =>
 // load() 経由でこのキャッシュも更新される。
 let classListCache: SchoolClass[] | null = null
 
-export function ClassList({ onSelectClass, onManageStudents }: Props) {
+export function ClassList({ onSelectClass, onManageStudents, onOpenBoard }: Props) {
   const [classes, setClasses] = useState<SchoolClass[] | null>(() => classListCache)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [showAddForm, setShowAddForm] = useState(false)
@@ -153,6 +154,10 @@ export function ClassList({ onSelectClass, onManageStudents }: Props) {
 
   return (
     <div className="p-4 max-w-lg mx-auto">
+      <button onClick={onOpenBoard} className="w-full mb-3 min-h-[56px] rounded-lg bg-blue-600 text-white text-xl font-bold active:opacity-70">
+        今日の出欠
+      </button>
+
       {/* 担当フィルタ（T34） */}
       <div className="mb-3 text-sm">
         {registered ? (

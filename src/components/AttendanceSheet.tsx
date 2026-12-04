@@ -161,8 +161,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       const added = await api.addLesson(classId, period)
       setData(prev => {
         if (!prev || prev.lessons.some(l => lessonKey(l) === lessonKey(added))) return prev
-        const absent = new Set(added.absent)
-        const column = Object.fromEntries(prev.students.map(s => [s.number, { status: (absent.has(s.number) ? 'absent' : 'present') as AttendanceStatus, note: '' }]))
+        const column = Object.fromEntries(prev.students.map(s => [s.number, { status: added.inherited[s.number] ?? 'present', note: '' }]))
         const lesson: LessonInfo = { date: added.date, period: added.period, state: 'recorded' }
         return { ...prev, lessons: [...prev.lessons, lesson], records: { ...prev.records, [lessonKey(lesson)]: column } }
       })
@@ -576,7 +575,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                       const cancelled = lesson.state === 'cancelled'
                       // 未記録の授業日で先生がまだ値を入れていないセルは、出席（引き継ぎの生徒は欠席）を薄く表示する。集計には入れない
                       const faint = lesson.state === 'unrecorded' && !rec?.status
-                      const shown = cancelled ? null : rec?.status ?? (faint ? (data.inherited[key]?.includes(s.number) ? 'absent' : 'present') : null)
+                      const shown = cancelled ? null : rec?.status ?? (faint ? (data.inherited[key]?.[s.number] ?? 'present') : null)
                       const config = shown ? STATUS_CONFIG[shown] : null
                       return (
                         <td

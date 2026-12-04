@@ -1,5 +1,5 @@
 #!/bin/sh
-# GASの Code.gs / index.html を1つずつ確実にクリップボード経由でコピーする。
+# GASの Code.gs / Board.gs / index.html を1つずつ確実にクリップボード経由でコピーする。
 # クリップボードは1つしかないので、必ず「コピー→GASに貼り付け→Enter」の順で進める。
 set -e
 
@@ -15,11 +15,15 @@ cd "$(dirname "$0")/.."
 npm run build:gas
 
 cat gas/Code.gs | pbcopy
-echo "1/2: Code.gs をコピーしました。GASエディタの Code.gs に貼り付けたら Enter を押してください。"
+echo "1/3: Code.gs をコピーしました。GASエディタの Code.gs に貼り付けたら Enter を押してください。"
+read -r _
+
+cat gas/Board.gs | pbcopy
+echo "2/3: Board.gs をコピーしました。GASエディタの Board に貼り付けたら Enter を押してください。（初回は GAS エディタで「Board」というスクリプトファイルを作ってから貼る）"
 read -r _
 
 cat gas/index.html | pbcopy
-echo "2/2: index.html をコピーしました。GASエディタの index に貼り付けたら Enter を押してください。"
+echo "3/3: index.html をコピーしました。GASエディタの index に貼り付けたら Enter を押してください。"
 read -r _
 
 echo "完了。デプロイを管理→既存デプロイの鉛筆アイコン→新しいバージョン→デプロイ、を忘れずに。"
