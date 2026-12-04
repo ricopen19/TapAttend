@@ -3,8 +3,9 @@
 // SHR の列は、学年組出席簿に日ごとに1本（見出しの時限・科目・クラスID が `SHR`。時限は 0 として扱う）。
 // どのクラスにも属さないので、クラスの出席簿・集計には出ない。引き継ぎ（Code.gs の inheritedRows_）は SHR の値も元にする。
 
-// SHR の列を足すときの科目・クラスID（appendUnrecordedLessons_ に渡す）
-const SHR_INFO = { subject: SHR_LABEL, id: SHR_LABEL }
+// ⚠️ トップレベルでは Code.gs の定数・関数を読まない（GAS はファイルを名前順に実行するので、Board.gs が先に動く）。使うのは関数の中だけ。
+// scripts/groupSheet.check.mjs が Board.gs を先に読んで、この誤りを見つける。
+
 // 平日と土曜を毎日1コマある時間割とみなす。SHR を作る日の判定を lessonsToCreate_ に任せるため（試験期間は作るので exams は空にする）
 const SHR_TIMETABLE = '月1,火1,水1,木1,金1,土1'
 
@@ -72,7 +73,7 @@ function ensureTodayShr_(sheet, today) {
     return withLock_(() => {
       let read = readGroupSheet_(sheet, false)
       if (shrToCreate_(read.columns, today, schedule)) {
-        appendUnrecordedLessons_(sheet, read.bodyRows, SHR_INFO, [{ date: today, period: SHR_LABEL }])
+        appendUnrecordedLessons_(sheet, read.bodyRows, { subject: SHR_LABEL, id: SHR_LABEL }, [{ date: today, period: SHR_LABEL }])
         read = readGroupSheet_(sheet, false)
       }
       return read

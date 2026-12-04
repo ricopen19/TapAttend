@@ -3,8 +3,12 @@
 import fs from 'node:fs'
 import vm from 'node:vm'
 
-// GAS は同じプロジェクトの .gs を1つの名前空間で読むので、つなげて1つのスクリプトとして評価する
-const src = ['Code.gs', 'Board.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
+// GAS は同じプロジェクトの .gs を1つの名前空間で、clasp では名前順に実行する（Board.gs が Code.gs より先）。
+// 一方のトップレベルが他方の定義を読む誤りを見つけるため、両方の読み込み順で評価する（上のトップレベルの実行が通ること）
+for (const order of [['Board.gs', 'Code.gs'], ['Code.gs', 'Board.gs']]) {
+  vm.runInNewContext(order.map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n'))
+}
+const src = ['Board.gs', 'Code.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
 const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_ } = vm.runInNewContext(
   src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_ })',
 )
