@@ -1,5 +1,5 @@
 import type { CountedLesson, Schedule } from '../utils/remainingLessons'
-import type { AttendanceData, AttendanceEdit, AttendanceStatus, BoardGroup, BoardRow, Lesson, SchoolClass, Student } from '../types'
+import type { AttendanceData, AttendanceEdit, AttendanceStatus, BoardGroup, BoardGroupRef, BoardRowData, Lesson, SchoolClass, Student } from '../types'
 
 interface GoogleScriptRunner {
   withSuccessHandler: (fn: (result: unknown) => void) => GoogleScriptRunner
@@ -77,13 +77,18 @@ export const api = {
     run<void>('updateLesson', id, from.date, from.period, to.date, to.period),
   saveAttendanceEdits: (id: string, edits: AttendanceEdit[]) =>
     run<void>('saveAttendanceEdits', id, edits),
-  // 今日の出欠と SHR（T42。サーバは Board.gs）
-  getBoard: () => run<BoardRow[]>('getBoard'),
+  // 今日の出欠と SHR（サーバは Board.gs）。全校の表は、学年組の一覧のあと学年組ごとに getBoardRow を呼ぶ
+  getBoardGroups: () => run<BoardGroupRef[]>('getBoardGroups'),
+  getShrDay: () => run<boolean>('getShrDay'),
+  getBoardRow: (groupSsId: string, teachers: Record<string, string>) => run<BoardRowData>('getBoardRow', groupSsId, teachers),
   // google.script.run は null のプロパティを落とすので、未記録セルの status を null に戻す
   getBoardGroup: async (groupSsId: string) => {
     const group = await run<BoardGroup>('getBoardGroup', groupSsId)
-    const cells = Object.fromEntries(Object.entries(group.cells).map(([n, cell]) => [n, { ...cell, status: cell.status ?? null }]))
-    return { ...group, cells, lesson: group.lesson ?? null }
+    const columns = group.columns.map(c => ({
+      ...c,
+      cells: Object.fromEntries(Object.entries(c.cells).map(([n, cell]) => [n, { ...cell, status: cell.status ?? null }])),
+    }))
+    return { ...group, columns }
   },
   saveBoardEdits: (groupSsId: string, edits: AttendanceEdit[]) => run<void>('saveBoardEdits', groupSsId, edits),
   recordShr: (groupSsId: string, date: string) => run<void>('recordShr', groupSsId, date),

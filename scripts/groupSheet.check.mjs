@@ -9,8 +9,8 @@ for (const order of [['Board.gs', 'Code.gs'], ['Code.gs', 'Board.gs']]) {
   vm.runInNewContext(order.map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n'))
 }
 const src = ['Board.gs', 'Code.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
-const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_ } = vm.runInNewContext(
-  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_ })',
+const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_ } = vm.runInNewContext(
+  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_ })',
 )
 const { lessonsToCreate } = await import('../src/utils/remainingLessons.ts')
 
@@ -183,13 +183,68 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   }
   {
     const r = sum([shr(row5('')), lesson(1, row5(''))])
-    eq([r.enrolled, r.absent, r.late, r.earlyLeave, r.absentees], [6, 0, 0, 0, []], '今日の状態: どの列にも値なし → 数えない（在籍には数える）')
+    eq([r.enrolled, r.confirmed, r.absent, r.late, r.earlyLeave, r.absentees], [6, 0, null, null, null, []], '今日の状態: どの列にも値なし → 数えない（在籍には数える。欠席・遅刻・早退は値なしの印 null）')
   }
   {
     const r = sum([shr(['', '', '公', '忌', '停', A]), lesson(1, ['', '', '', '', '', ''])])
     eq([r.absent, who(r.absentees)], [1, [6]], '欠席に公欠・忌引・出停を含めない')
   }
   eq(sum([shr(row5(A))], [{ number: 5, name: '五', index: 4 }]).absentees, [{ number: 5, name: '五' }], '欠席者は番号と氏名')
+
+  // 確認済み・未記録（T50）
+  {
+    const twelve = Array.from({ length: 12 }, (_, index) => ({ number: index + 1, name: `生徒${index + 1}`, index }))
+    const blank = Array(12).fill('')
+    const col12 = (period, state, values, subject = '数学', classId = 'c1') => ({ date: D, period, subject, classId, state, values })
+    const T = { c1: '田中' }
+    const view = columns => ({ ...summarizeToday_(columns, twelve), unrecorded: unrecordedLessons_(columns, T) })
+    let r = view([col12(0, 'unrecorded', blank, 'SHR', 'SHR')])
+    eq([r.confirmed, r.absent, r.late, r.earlyLeave, r.unrecorded], [0, null, null, null, ['SHR']], 'SHR が未記録で値なし → 確認済み 0、値なしの印、未記録に SHR')
+    r = view([col12(0, 'recorded', blank.map((_, i) => (i === 4 ? A : P)), 'SHR', 'SHR'), col12(2, 'unrecorded', blank, '英語')])
+    eq([r.confirmed, r.absent, r.unrecorded], [12, 1, ['2限 英語（田中）']], 'SHR 記録済みで5番欠席、2限が未記録で値なし → 確認済み 12/12、欠席1、未記録に 2限 英語（担当）')
+    eq(unrecordedLessons_([col12(2, 'unrecorded', blank, '英語', 'c9')], T), ['2限 英語'], '担当教員が無ければ科目だけ')
+    r = view([col12(1, 'unrecorded', blank.map((_, i) => (i === 11 ? '遅' : '')))])
+    eq([r.confirmed, r.late, r.unrecorded], [1, 1, ['1限 数学（田中）']], '未記録の列でも値の入った12番は確認済み、遅刻1')
+    r = view([col12(1, 'cancelled', blank.map(() => A))])
+    eq([r.confirmed, r.absent, r.unrecorded], [0, null, []], '休講だけ → 未記録に出ない、確認済み 0')
+    eq(unrecordedLessons_([col12(null, 'unrecorded', blank, '国語'), col12(3, 'unrecorded', blank, '理科'), col12(0, 'unrecorded', blank, 'SHR', 'SHR')], T), ['SHR', '3限 理科（田中）', '時限？ 国語（田中）'], '未記録は時限順（SHR が先、時限未設定は最後）')
+  }
+
+  // 今日の列だけ読む。離れた位置の列も、隣り合う列も読む
+  eq(todayRuns_(['d1', D, D, 'd2', 'd3', D], D), [[4, 5], [8]], '今日の列を隣り合うものごとに')
+  eq(todayRuns_([], D), [], '列が無い')
+  {
+    // 3列目(SHR)・4列目(1限)・9列目(5限) が今日。ほかは別の日
+    const header = ['日付', '', D, D, '2026-12-04', '2026-12-04', '2026-12-04', '2026-12-04', D]
+    const g = [
+      header,
+      ['時限', '', 'SHR', '1', '1', '2', '3', '4', '5'],
+      ['科目', '', 'SHR', '数学', '数学', '数学', '数学', '数学', '理科'],
+      ['クラスID', '', 'SHR', 'c1', 'c1', 'c1', 'c1', 'c1', 'c2'],
+      ['状態', '', '未記録', '', '', '', '', '', '未記録'],
+      [1, 'あ', A, P, P, P, P, P, ''],
+      [2, 'い', '', '', P, P, P, P, '遅'],
+    ]
+    const asked = []
+    const fake = {
+      getLastColumn: () => 9,
+      getLastRow: () => g.length,
+      getRange: (r, c, nr, nc) => {
+        asked.push([r, c, nr, nc])
+        const cut = grid => grid.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc))
+        return { getValues: () => cut(g), getNotes: () => cut(g).map(row => row.map(() => '')) }
+      },
+    }
+    const read = readTodaySheet_(fake, D)
+    eq(read.columns.map(c => [c.col, c.period, c.classId, c.state, c.values]), [[3, 0, 'SHR', 'unrecorded', ['／', '']], [4, 1, 'c1', 'recorded', ['○', '']], [9, 5, 'c2', 'unrecorded', ['', '遅']]], '離れた位置の今日の列を2か所とも読む')
+    eq(read.students, [{ number: 1, name: 'あ', index: 0 }, { number: 2, name: 'い', index: 1 }], '生徒は A・B 列から')
+    eq(asked.some(([r, c, nr, nc]) => r === 1 && c === 1 && nc >= 9 && nr > 1), false, '出席簿をまるごとは読まない')
+    eq(asked.some(([, c, nr, nc]) => nr > 1 && c > 2 && c <= 8 && 5 <= c + nc - 1), false, '別の日の列（5〜8列目）の中身は読まない（見出しの日付の行だけ全列を見る）')
+  }
+  eq(boardGroups_([{ id: 'g2:a', gradeClass: 12, teacher: 'x' }, { id: 'g1:a', gradeClass: '1-2', teacher: 'y' }, { id: 'g1:b', gradeClass: '1-2', teacher: '' }]), [
+    { groupSsId: 'g1', gradeClass: '1-2', teachers: { 'g1:a': 'y', 'g1:b': '' } },
+    { groupSsId: 'g2', gradeClass: 12, teachers: { 'g2:a': 'x' } },
+  ], '学年組を1行ずつ（数値の学年組でも落ちない）、担当教員をクラスIDで引く')
 
   // SHR の列を作るか。TERMS の中の月曜（12/7）は作る。既にあれば作らない（1本だけ）。学期の外・祝日・休業期間・日曜は作らない。試験期間は作る
   const create = (columns, today, over = {}) => shrToCreate_(columns, today, { closures: [], holidays: [], terms: TERMS, ...over })

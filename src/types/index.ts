@@ -56,19 +56,37 @@ export interface AttendanceData {
   records: Record<string, Record<number, AttendanceCell>> // lessonKey -> 出席番号 -> cell
 }
 
-// 今日の出欠（T42）。全校の表の1行。failed は、その学年組を読めなかった行
-export type BoardRow = { groupSsId: string; gradeClass: string } & (
-  | { failed: true }
-  | { failed?: undefined; enrolled: number; absent: number; late: number; earlyLeave: number; absentees: Student[]; noteCount: number }
-)
+// 今日の出欠。全校の表の学年組の一覧（担当教員はクラスID → 氏名）と、その1行分。
+// absent・late・earlyLeave は今日の値が誰にも無いとき null か未設定（「—」と出す）
+export interface BoardGroupRef { groupSsId: string; gradeClass: string; teachers: Record<string, string> }
+export interface BoardRowData {
+  enrolled: number
+  confirmed: number
+  absent?: number | null
+  late?: number | null
+  earlyLeave?: number | null
+  absentees: Student[]
+  unrecorded: string[]
+  hasShr: boolean // 今日の SHR の列があるか
+  noteCount: number
+}
 
-// 学年組の画面（T42）。lesson は今日の SHR の列（学期の外・祝日などで作られていなければ null）、cells はその欠席連絡、
+// 学年組の画面。columns は今日の列を時限順に（SHR を含む）。入力できるのは shr の列だけ。
 // notes は今日の全教科・SHR の備考（時限順・番号順。period が null は時限未設定。col は出席簿の列番号で、key に使う）
 export interface BoardNote { col: number; period: number | null; subject: string; number: number; name: string; note: string }
-export interface BoardGroup {
-  students: Student[]
-  lesson: LessonInfo | null
+export interface BoardColumn {
+  col: number
+  period: number | null
+  subject: string
+  teacher: string
+  state: LessonState
+  shr: boolean
   cells: Record<number, AttendanceCell>
+}
+export interface BoardGroup {
+  date: string
+  students: Student[]
+  columns: BoardColumn[]
   notes: BoardNote[]
 }
 

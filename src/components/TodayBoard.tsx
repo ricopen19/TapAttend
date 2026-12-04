@@ -1,24 +1,42 @@
 import { useEffect, useState } from 'react'
 import { api } from '../gas/api'
-import type { BoardRow } from '../types'
+import type { BoardGroupRef, BoardRowData } from '../types'
+import { unrecordedWithShr } from '../utils/boardRow'
 
 interface Props {
   onSelectGroup: (groupSsId: string, gradeClass: string) => void
 }
 
-// 今日の出欠（T42）。全校の学年組を1行ずつ。行を押すとその学年組の画面（欠席連絡）が開く
-export function TodayBoard({ onSelectGroup }: Props) {
-  const [rows, setRows] = useState<BoardRow[] | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+const MAX_PARALLEL = 6 // GAS が同時に実行できる数には上限があるので、学年組の読み込みは6件ずつ
+const cell = 'border border-gray-400 dark:border-gray-600 px-3 py-3'
+const dash = (n: number | null | undefined) => n ?? '—' // 今日の値が誰にも無いときは 0 と出さない
 
+// 今日の出欠。全校の学年組を1行ずつ。学年組の一覧が来たらすぐ名前の行を並べ、学年組ごとに読めた行から数字を埋める。行を押すとその学年組の画面（欠席連絡）が開く
+export function TodayBoard({ onSelectGroup }: Props) {
+  const [groups, setGroups] = useState<BoardGroupRef[] | null>(null)
+  const [rows, setRows] = useState<Record<string, BoardRowData | null>>({}) // 学年組 → 中身。null は読めなかった行、キーが無いのは読み込み中
+  const [shrDay, setShrDay] = useState(false) // 今日が SHR のある日か。行とは別に届く（読めなければ false のまま）
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0) // 再読み込みのたびに増やす
 
   useEffect(() => {
     let alive = true
-    api.getBoard().then(
-      r => alive && setRows(r),
+    const setRow = (groupSsId: string, row: BoardRowData | null) => alive && setRows(prev => ({ ...prev, [groupSsId]: row }))
+    api.getBoardGroups().then(
+      list => {
+        if (!alive) return
+        setGroups(list)
+        const queue = [...list]
+        const next = () => { // 1件終わるたびに次を呼ぶ
+          const g = queue.shift()
+          if (!g || !alive) return
+          api.getBoardRow(g.groupSsId, g.teachers).then(row => setRow(g.groupSsId, row), () => setRow(g.groupSsId, null)).finally(next)
+        }
+        for (let i = 0; i < Math.min(MAX_PARALLEL, list.length); i++) next()
+      },
       e => alive && setLoadError(e instanceof Error ? e.message : String(e)),
     )
+    api.getShrDay().then(day => alive && setShrDay(day), () => {})
     return () => { alive = false }
   }, [attempt])
 
@@ -26,44 +44,56 @@ export function TodayBoard({ onSelectGroup }: Props) {
     return (
       <div className="p-4 text-center text-lg">
         <p className="text-red-500 mb-2">読み込みに失敗しました: {loadError}</p>
-        <button onClick={() => { setLoadError(null); setAttempt(a => a + 1) }} className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-4 py-2 rounded">再読み込み</button>
+        <button
+          onClick={() => { setLoadError(null); setGroups(null); setRows({}); setShrDay(false); setAttempt(a => a + 1) }}
+          className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-4 py-2 rounded"
+        >
+          再読み込み
+        </button>
       </div>
     )
   }
-  if (!rows) return <div className="p-4 text-gray-400 text-center text-lg">読み込み中...</div>
-  if (rows.length === 0) return <div className="p-4 text-gray-400 text-center text-lg">クラスがありません。</div>
+  if (!groups) return <div className="p-4 text-gray-400 text-center text-lg">読み込み中...</div>
+  if (groups.length === 0) return <div className="p-4 text-gray-400 text-center text-lg">クラスがありません。</div>
 
   return (
     <div className="p-2 overflow-x-auto">
       <table className="w-full border-collapse text-lg bg-white dark:bg-gray-800">
         <thead>
           <tr className="bg-gray-50 dark:bg-gray-700 text-left">
-            {['学年組', '在籍', '欠席', '遅刻', '早退', '欠席者', '備考'].map(h => (
+            {['学年組', '在籍', '確認済み', '欠席', '遅刻', '早退', '欠席者', '未記録', '備考'].map(h => (
               <th key={h} className="border border-gray-400 dark:border-gray-600 px-3 py-2 whitespace-nowrap">{h}</th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map(r => (
-            <tr key={r.groupSsId} onClick={() => onSelectGroup(r.groupSsId, r.gradeClass)} className="cursor-pointer active:bg-gray-100 dark:active:bg-gray-700">
-              <td className="border border-gray-400 dark:border-gray-600 px-3 py-3 font-bold whitespace-nowrap">
-                {/* 行全体が押せる。キーボードや読み上げ用にボタンも置く（押下は行の onClick に伝わる） */}
-                <button type="button">{r.gradeClass}</button>
-              </td>
-              {r.failed ? (
-                <td colSpan={6} className="border border-gray-400 dark:border-gray-600 px-3 py-3 text-red-600 dark:text-red-400">読めませんでした</td>
-              ) : (
-                <>
-                  <td className="border border-gray-400 dark:border-gray-600 px-3 py-3">{r.enrolled}</td>
-                  <td className="border border-gray-400 dark:border-gray-600 px-3 py-3">{r.absent}</td>
-                  <td className="border border-gray-400 dark:border-gray-600 px-3 py-3">{r.late}</td>
-                  <td className="border border-gray-400 dark:border-gray-600 px-3 py-3">{r.earlyLeave}</td>
-                  <td className="border border-gray-400 dark:border-gray-600 px-3 py-3">{r.absentees.map(s => `${s.number} ${s.name}`).join('、')}</td>
-                  <td className="border border-gray-400 dark:border-gray-600 px-3 py-3">{r.noteCount > 0 ? r.noteCount : ''}</td>
-                </>
-              )}
-            </tr>
-          ))}
+          {groups.map(g => {
+            const r = rows[g.groupSsId]
+            return (
+              <tr key={g.groupSsId} onClick={() => onSelectGroup(g.groupSsId, g.gradeClass)} className="cursor-pointer active:bg-gray-100 dark:active:bg-gray-700">
+                <td className={`${cell} font-bold whitespace-nowrap`}>
+                  {/* 行全体が押せる。キーボードや読み上げ用にボタンも置く（押下は行の onClick に伝わる） */}
+                  <button type="button">{g.gradeClass}</button>
+                </td>
+                {r === undefined ? (
+                  <td colSpan={8} className={`${cell} text-gray-400`}>読み込み中…</td>
+                ) : r === null ? (
+                  <td colSpan={8} className={`${cell} text-red-600 dark:text-red-400`}>読めませんでした</td>
+                ) : (
+                  <>
+                    <td className={cell}>{r.enrolled}</td>
+                    <td className={`${cell} whitespace-nowrap`}>{r.confirmed}/{r.enrolled}</td>
+                    <td className={cell}>{dash(r.absent)}</td>
+                    <td className={cell}>{dash(r.late)}</td>
+                    <td className={cell}>{dash(r.earlyLeave)}</td>
+                    <td className={cell}>{r.absentees.map(s => `${s.number} ${s.name}`).join('、')}</td>
+                    <td className={cell}>{unrecordedWithShr(r, shrDay).join('、')}</td>
+                    <td className={cell}>{r.noteCount > 0 ? r.noteCount : ''}</td>
+                  </>
+                )}
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>
