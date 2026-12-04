@@ -37,6 +37,7 @@ function summarizeToday_(columns, students) {
 
 // 今日の列だけに備考（セルのノート）を付ける。ノートは出席簿全体を読むと重いので、今日の列を含む範囲だけ読む。
 function attachTodayNotes_(sheet, bodyRows, columns) {
+  columns.forEach(c => { c.notes = [] })
   if (columns.length === 0 || bodyRows === 0) return
   const first = Math.min(...columns.map(c => c.col))
   const last = Math.max(...columns.map(c => c.col))
@@ -62,12 +63,15 @@ function getBoard() {
       console.error(`今日の出欠: ${gradeClass} を読めませんでした: ` + e)
       return { groupSsId, gradeClass, failed: true }
     }
-  }).sort((a, b) => a.gradeClass.localeCompare(b.gradeClass))
+  }).sort((a, b) => String(a.gradeClass).localeCompare(String(b.gradeClass), 'ja', { numeric: true })) // 学年組が数値のセルでも落ちないように String にする
 }
 
-// 今日の SHR の列が無ければ、未記録で作る（withLock_ の中で、既にあれば作らない）。読んだ出席簿（readGroupSheet_）を返す。
-// 予定の読み込みはロックの外。失敗しても学年組の画面は開けるようにする。
+// 今日の SHR の列が無ければ、未記録で作る。読んだ出席簿（readGroupSheet_）を返す。
+// 先にロックの外で SHR があるか見て、作る必要があるときだけ予定を読んでロックを取り、ロックの中でもう一度確かめる（getAttendanceData と同じ）。
+// 失敗しても学年組の画面は開けるようにする。
 function ensureTodayShr_(sheet, today) {
+  const first = readGroupSheet_(sheet, false)
+  if (first.columns.some(c => c.classId === SHR_LABEL && c.date === today)) return first
   try {
     const schedule = { closures: readClosures_(), holidays: holidaysBetween_(today, today), terms: readTerms_() }
     return withLock_(() => {
@@ -80,7 +84,7 @@ function ensureTodayShr_(sheet, today) {
     })
   } catch (e) {
     console.error('SHR の列の自動作成に失敗しました（学年組の画面はそのまま返します）: ' + e)
-    return readGroupSheet_(sheet, false)
+    return first
   }
 }
 
@@ -101,7 +105,7 @@ function getBoardGroup(groupSsId) {
     })
   }
   const notes = todays
-    .flatMap(c => students.filter(s => hasNote_(c.notes[s.index])).map(s => ({ period: c.period, subject: c.subject, number: s.number, name: s.name, note: c.notes[s.index] })))
+    .flatMap(c => students.filter(s => hasNote_(c.notes[s.index])).map(s => ({ col: c.col, period: c.period, subject: c.subject, number: s.number, name: s.name, note: c.notes[s.index] })))
     .sort((a, b) => (a.period === null) - (b.period === null) || a.period - b.period || a.number - b.number)
   return {
     students: students.map(s => ({ number: s.number, name: s.name })),

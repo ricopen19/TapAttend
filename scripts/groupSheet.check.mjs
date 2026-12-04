@@ -160,6 +160,17 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   eq(inheritedByNumber_(inheritedRows_([shr(['', '公', '', '', A, ''])], D, 1), students), { 2: 'official', 5: 'absent' }, 'クライアントへは 出席番号 → 状態')
   eq(inheritedRows_([shr(row5(A))], D, 0), [], 'SHR（時限0）より前の列は無い')
 
+  // 同じ時限に複数列あるとき: 引き継ぐ値 > 遅刻・早退 > 出席。列の並び順に関係しない
+  {
+    const one = [{ number: 1, name: 'あ', index: 0 }]
+    const both = (a, b) => [[lesson(1, [a]), lesson(1, [b])], [lesson(1, [b]), lesson(1, [a])]]
+    eq(both(A, P).map(c => summarizeToday_(c, one).absent), [1, 1], '欠席 > 出席')
+    eq(both(A, '遅').map(c => summarizeToday_(c, one).absent), [1, 1], '欠席 > 遅刻')
+    eq(both('遅', P).map(c => summarizeToday_(c, one).late), [1, 1], '遅刻 > 出席')
+    eq(both('早', P).map(c => summarizeToday_(c, one).earlyLeave), [1, 1], '早退 > 出席')
+    eq(both('公', '早').map(c => inheritedRows_(c, D, 2)), [[{ row: 0, symbol: '公' }], [{ row: 0, symbol: '公' }]], '公欠 > 早退（引き継ぐ値が優先）')
+  }
+
   const sum = (columns, ss = students) => summarizeToday_(columns, ss)
   const who = ss => ss.map(s => s.number)
   {

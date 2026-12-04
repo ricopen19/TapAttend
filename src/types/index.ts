@@ -63,8 +63,8 @@ export type BoardRow = { groupSsId: string; gradeClass: string } & (
 )
 
 // 学年組の画面（T42）。lesson は今日の SHR の列（学期の外・祝日などで作られていなければ null）、cells はその欠席連絡、
-// notes は今日の全教科・SHR の備考（時限順・番号順。period が null は時限未設定）
-export interface BoardNote { period: number | null; subject: string; number: number; name: string; note: string }
+// notes は今日の全教科・SHR の備考（時限順・番号順。period が null は時限未設定。col は出席簿の列番号で、key に使う）
+export interface BoardNote { col: number; period: number | null; subject: string; number: number; name: string; note: string }
 export interface BoardGroup {
   students: Student[]
   lesson: LessonInfo | null

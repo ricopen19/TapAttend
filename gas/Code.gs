@@ -76,7 +76,7 @@ function lessonKey_(date, period) {
 }
 
 // 生徒（行）ごとに、休講の列と時限未設定の列を除いた列のうち、その生徒のセルに値が入っている最も遅い時限の記号（値が無ければ ''）。
-// 同じ時限に複数列あれば、引き継ぐ値（欠席・公欠・忌引・出停）を持つ列を優先する。未記録の列でも、値の入ったセルは元になる（空のセルは飛ばす）。
+// 同じ時限に複数列あれば、引き継ぐ値（欠席・公欠・忌引・出停）→ 遅刻・早退 → 出席 の順に優先する（列の並び順には頼らない）。未記録の列でも、値の入ったセルは元になる（空のセルは飛ばす）。
 // columns: [{ period, state?, values }]（values は生徒の行ごとの出欠記号）。rows は行の数
 function latestSymbols_(columns, rows) {
   const usable = columns.filter(c => c.period !== null && c.state !== 'cancelled')
@@ -85,7 +85,8 @@ function latestSymbols_(columns, rows) {
     if (filled.length === 0) return ''
     const latest = Math.max(...filled.map(c => c.period))
     const symbols = filled.filter(c => c.period === latest).map(c => c.values[i])
-    return symbols.find(s => INHERITED_SYMBOLS.includes(s)) || symbols[0]
+    const rank = s => (INHERITED_SYMBOLS.includes(s) ? 0 : s === STATUS_TO_SYMBOL.late || s === STATUS_TO_SYMBOL.earlyLeave ? 1 : 2)
+    return symbols.reduce((best, s) => (rank(s) < rank(best) ? s : best))
   })
 }
 

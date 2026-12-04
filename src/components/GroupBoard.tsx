@@ -124,7 +124,7 @@ export function GroupBoard({ groupSsId }: Props) {
       ) : (
         <ul className="border border-gray-400 dark:border-gray-600 rounded bg-white dark:bg-gray-800 divide-y divide-gray-300 dark:divide-gray-700">
           {group.notes.map(n => (
-            <li key={`${n.period}-${n.subject}-${n.number}`} className="px-3 py-2">
+            <li key={`${n.col}-${n.number}`} className="px-3 py-2">
               <span className="font-medium mr-3">{periodLabel(n.period)} {n.subject} {n.number}番 {n.name}</span>{n.note}
             </li>
           ))}
