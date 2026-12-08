@@ -3,7 +3,7 @@ import { api, type BackfillPreview } from '../gas/api'
 import type { AttendanceData, AttendanceEdit, AttendanceStatus, Lesson, LessonInfo, SchoolClass } from '../types'
 import { RemainingLessons } from './RemainingLessons'
 import { STATUS_CONFIG, STATUS_CYCLE, LESSON_NOT_FOUND, LESSON_STATE_CHANGED, lessonKey, periodLabel, compareLessons } from '../types'
-import { autoPeriod, periodsOn } from '../utils/lessonPeriod'
+import { autoPeriod, periodsOn, weekdayOf } from '../utils/lessonPeriod'
 import { formatLesson } from '../utils/remainingLessons'
 import { collectNotes, hasNote } from '../utils/noteList'
 import { useSchedule } from '../hooks/useSchedule'
@@ -49,12 +49,12 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const [noteTarget, setNoteTarget] = useState<{ number: number; lesson: Lesson } | null>(null)
   const [noteText, setNoteText] = useState('')
   const [noteListOpen, setNoteListOpen] = useState(false)
-  // ✎ で日付・時限を直している授業日と、入力欄の値
+  // 「日付・時限を修正」で直している授業日と、入力欄の値
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null)
   const [editDate, setEditDate] = useState('')
   const [editPeriod, setEditPeriod] = useState<number | null>(null)
-  // 「授業日を追加」で今日の時限が決まらないときの選択画面
-  const [pickingPeriod, setPickingPeriod] = useState(false)
+  // 「授業日追加」のダイアログ。null=閉じている
+  const [adder, setAdder] = useState<{ date: string; period: number | null } | null>(null)
   const [isLocked, setIsLocked] = useState(true)
   const [busy, setBusy] = useState(false)
   // 「これまでの授業日を補う」の確認画面。null=閉じている、'loading'=一覧を取得中
@@ -129,7 +129,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   }
 
   // 授業日の操作中・日付の編集中は出欠セルの入力を受け付けない
-  const inputBlocked = busy || editingLesson !== null || pickingPeriod
+  const inputBlocked = busy || editingLesson !== null || adder !== null
 
   // busy 中は入力を受け付けないので、開いている入力欄も閉じる
   const startBusy = () => {
@@ -144,30 +144,25 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     if (!(await flushEdits())) throw new Error('未保存の出欠があるため中止しました（編集は保持され、自動で再送されます）')
   }
 
-  // 今日の曜日の時間割のコマが1つならその時限で作り、0個・2個以上なら時限を選ぶ画面を出す
   const todayYmd = () => ymdTokyo(new Date())
-  const todayDay = () => '日月火水木金土'[new Date().getDay()]
-  const onAddLesson = () => {
-    if (busy || !data) return
-    const existing = data.lessons.filter(l => l.date === todayYmd()).map(l => l.period)
-    const period = autoPeriod(cls.timetable, todayDay(), existing)
-    if (period === null) setPickingPeriod(true)
-    else void addLesson(period)
-  }
+  // 日付の授業日が既にある時限
+  const periodsTaken = (date: string) => (data?.lessons ?? []).filter(l => l.date === date).map(l => l.period)
+  // 追加ダイアログの日付を決める。その曜日のコマが1つで未作成なら、その時限を選んだ状態にする
+  const openAdder = (date: string) => setAdder({ date, period: autoPeriod(cls.timetable, weekdayOf(date), periodsTaken(date)) })
 
-  const addLesson = async (period: number) => {
+  // 未記録で作る（記録は「この授業を記録」で確定）。全体は読み直さず、手元のデータに足す
+  const addLesson = async (lesson: Lesson) => {
     if (busy) return
-    setPickingPeriod(false)
+    setAdder(null)
     startBusy()
     setAdding(true)
     try {
       await flushOrThrow()
-      const added = await api.addLesson(classId, period)
+      const added = await api.addLesson(classId, lesson)
       setData(prev => {
         if (!prev || prev.lessons.some(l => lessonKey(l) === lessonKey(added))) return prev
-        const column = Object.fromEntries(prev.students.map(s => [s.number, { status: added.inherited[s.number] ?? 'present', note: '' }]))
-        const lesson: LessonInfo = { date: added.date, period: added.period, state: 'recorded' }
-        return { ...prev, lessons: [...prev.lessons, lesson], records: { ...prev.records, [lessonKey(lesson)]: column } }
+        const info: LessonInfo = { date: added.date, period: added.period, state: 'unrecorded' }
+        return { ...prev, lessons: [...prev.lessons, info], records: { ...prev.records, [lessonKey(info)]: {} }, inherited: { ...prev.inherited, [lessonKey(info)]: added.inherited } }
       })
       showPeriodOf(added.date)
     } catch (e) {
@@ -258,7 +253,9 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         if (!prev) return prev
         const records = { ...prev.records }
         delete records[lessonKey(lesson)]
-        return { ...prev, lessons: prev.lessons.filter(l => lessonKey(l) !== lessonKey(lesson)), records }
+        const inherited = { ...prev.inherited }
+        delete inherited[lessonKey(lesson)]
+        return { ...prev, lessons: prev.lessons.filter(l => lessonKey(l) !== lessonKey(lesson)), records, inherited }
       })
     } catch (e) {
       alert('授業日の削除に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
@@ -343,7 +340,9 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     try {
       await flushOrThrow()
       await api.updateLesson(classId, from, to)
-      setData(prev => {
+      // 未記録の授業日は移動先の引き継ぎ（薄い表示）をサーバが決めるので読み直す
+      if (data?.lessons.find(l => lessonKey(l) === lessonKey(from))?.state === 'unrecorded') await load()
+      else setData(prev => {
         if (!prev) return prev
         const { [lessonKey(from)]: moved, ...records } = prev.records
         return { ...prev, lessons: prev.lessons.map(l => lessonKey(l) === lessonKey(from) ? { ...l, ...to } : l), records: { ...records, [lessonKey(to)]: moved } }
@@ -448,7 +447,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
       {/* ツールバー */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
         <button
-          onClick={onAddLesson}
+          onClick={() => data && openAdder(todayYmd())}
           disabled={isLocked || busy}
           className="bg-blue-600 text-white px-3 py-1.5 rounded text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed"
         >
@@ -523,23 +522,6 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                         </div>
                         {lesson.state === 'cancelled' && <div className="text-sm font-bold text-gray-700 dark:text-gray-200">休講</div>}
                       </div>
-                      {!isLocked && (
-                        <div className="flex justify-center gap-2">
-                          <button
-                            onClick={() => startEditLesson(lesson)}
-                            className="text-xs text-gray-500 dark:text-gray-400 px-1"
-                            title="日付・時限を修正"
-                          >
-                            ✎
-                          </button>
-                          <button
-                            onClick={() => deleteLesson(lesson)}
-                            className="text-[10px] text-red-400 hover:text-red-600 px-1"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      )}
                     </th>
                   )
                 })}
@@ -641,11 +623,23 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                 </button>
               )}
               <button
+                onClick={() => startEditLesson(selLesson)}
+                disabled={inputBlocked}
+                className="min-h-[48px] px-4 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 text-base disabled:opacity-40 active:opacity-70 self-end">
+                日付・時限を修正
+              </button>
+              <button
                 onClick={() => toggleCancelled(selLesson)}
                 disabled={inputBlocked}
                 className="min-h-[48px] px-4 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 text-base disabled:opacity-40 active:opacity-70 ml-auto self-end"
               >
                 {selLesson.state === 'cancelled' ? '休講を戻す' : '休講にする'}
+              </button>
+              <button
+                onClick={() => deleteLesson(selLesson)}
+                disabled={inputBlocked}
+                className="min-h-[48px] px-4 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 text-base disabled:opacity-40 active:opacity-70 self-end">
+                削除
               </button>
             </div>
           )}
@@ -684,7 +678,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                   <>
                     <p className="mb-2">
                       {backfill.termName}（{+backfill.termStart.slice(5, 7)}/{+backfill.termStart.slice(8, 10)}〜）の時間割から、まだ無い授業日を <b>{backfill.lessons.length}コマ</b> 作ります。作った授業日は「未記録」になります。すでに出席簿にある日は変えません。
-                      <br />行事などで授業がなかった日も含まれます。作ったあと「休講」にしてください（× で消すと、次に補うときにまた作られます）。
+                      <br />行事などで授業がなかった日も含まれます。作ったあと「休講」にしてください（削除すると、次に補うときにまた作られます）。
                     </p>
                     <ul className="overflow-y-auto border border-gray-300 dark:border-gray-600 rounded p-2 mb-3 min-h-[6rem]">
                       {backfill.lessons.map(l => <li key={`${l.date}-${l.period}`} className="py-0.5">{formatLesson(l)}</li>)}
@@ -701,28 +695,41 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         </div>
       )}
 
-      {/* 時限の選択（今日の時間割から決まらないとき） */}
-      {pickingPeriod && (
-        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setPickingPeriod(false)}>
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-4 w-80 shadow-lg" onClick={e => e.stopPropagation()}>
-            <h3 className="font-bold mb-2 dark:text-gray-100">何限の授業日を作りますか？</h3>
+      {/* 授業日の追加（日付と時限を選ぶ） */}
+      {adder && (
+        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={() => setAdder(null)}>
+          <div role="dialog" aria-modal="true" className="bg-white dark:bg-gray-800 rounded-lg p-4 w-80 shadow-lg" onClick={e => e.stopPropagation()}>
+            <h3 className="font-bold mb-2 dark:text-gray-100">授業日を追加</h3>
+            <input
+              type="date"
+              value={adder.date}
+              onChange={e => e.target.value && openAdder(e.target.value)}
+              className="border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1 text-sm mb-3"
+            />
             <div className="grid grid-cols-4 gap-2">
               {PERIODS.map(p => {
-                const exists = data.lessons.some(l => l.date === todayYmd() && l.period === p)
+                const planned = periodsOn(cls.timetable, weekdayOf(adder.date)).includes(p)
                 return (
                   <button
                     key={p}
-                    disabled={exists}
-                    onClick={() => addLesson(p)}
-                    className={`py-3 rounded text-lg font-medium disabled:opacity-30 ${periodsOn(cls.timetable, todayDay()).includes(p) ? 'bg-blue-600 text-white' : 'border border-gray-300 dark:border-gray-600 dark:text-gray-200'}`}
+                    disabled={periodsTaken(adder.date).includes(p)}
+                    onClick={() => setAdder({ ...adder, period: p })}
+                    className={`py-3 rounded text-lg font-medium disabled:opacity-30 ${adder.period === p ? 'bg-blue-600 text-white ring-2 ring-offset-2 ring-blue-600' : planned ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200' : 'border border-gray-300 dark:border-gray-600 dark:text-gray-200'}`}
                   >
                     {p}限
                   </button>
                 )
               })}
             </div>
-            <div className="flex justify-end mt-3">
-              <button onClick={() => setPickingPeriod(false)} className="text-gray-500 dark:text-gray-400 text-sm px-3 py-1">取消</button>
+            <div className="flex justify-end gap-2 mt-3">
+              <button onClick={() => setAdder(null)} className="text-gray-500 dark:text-gray-400 text-sm px-3 py-1">取消</button>
+              <button
+                onClick={() => adder.period !== null && addLesson({ date: adder.date, period: adder.period })}
+                disabled={!adder.date || adder.period === null}
+                className="bg-blue-600 text-white text-sm px-3 py-1 rounded disabled:opacity-40"
+              >
+                追加
+              </button>
             </div>
           </div>
         </div>
