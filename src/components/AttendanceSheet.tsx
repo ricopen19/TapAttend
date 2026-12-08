@@ -253,7 +253,9 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         if (!prev) return prev
         const records = { ...prev.records }
         delete records[lessonKey(lesson)]
-        return { ...prev, lessons: prev.lessons.filter(l => lessonKey(l) !== lessonKey(lesson)), records }
+        const inherited = { ...prev.inherited }
+        delete inherited[lessonKey(lesson)]
+        return { ...prev, lessons: prev.lessons.filter(l => lessonKey(l) !== lessonKey(lesson)), records, inherited }
       })
     } catch (e) {
       alert('授業日の削除に失敗しました: ' + (e instanceof Error ? e.message : String(e)))
@@ -338,7 +340,9 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
     try {
       await flushOrThrow()
       await api.updateLesson(classId, from, to)
-      setData(prev => {
+      // 未記録の授業日は移動先の引き継ぎ（薄い表示）をサーバが決めるので読み直す
+      if (data?.lessons.find(l => lessonKey(l) === lessonKey(from))?.state === 'unrecorded') await load()
+      else setData(prev => {
         if (!prev) return prev
         const { [lessonKey(from)]: moved, ...records } = prev.records
         return { ...prev, lessons: prev.lessons.map(l => lessonKey(l) === lessonKey(from) ? { ...l, ...to } : l), records: { ...records, [lessonKey(to)]: moved } }
