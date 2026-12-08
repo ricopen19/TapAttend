@@ -906,30 +906,21 @@ function setLessonCancelled(id, date, period, cancelled) {
   })
 }
 
-// 今日の授業日を period 限で追加する。初期値は全員出席だが、同じ学年組・同じ日の前の時限で欠席・公欠・忌引・出停の生徒はその値にする（引き継ぎ）。
-// 戻り値の inherited は引き継ぎで決まる出欠（出席番号 → 状態。クライアントが画面のデータを手元で更新する）。
+// 授業日（date・period 限）を未記録で追加する。セルは空で、「この授業を記録」で確定する（自動作成した列と同じ）。
+// 戻り値の inherited は引き継ぎで決まる出欠（出席番号 → 状態。クライアントが薄い表示に使う）。
 // 他教員の同時操作は操作後に読み直さないため反映されない（画面を開き直せば正しくなる）。
-function addLesson(id, period) {
+function addLesson(id, date, period) {
   const p = Number(period)
   if (!(p >= 1 && p <= 7)) throw new Error('時限が不正です: ' + period)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('日付が不正です: ' + date)
   return withLock_(() => {
     const classInfo = getClassInfo_(id)
     const sheet = getClassSheet_(id)
     const { students, columns, bodyRows } = readGroupSheet_(sheet, false)
-    const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd')
-    if (findLessonCol_(columns, id, today, p)) throw new Error(`今日の${p}限の授業日は既にあります。`)
-
-    const inherited = inheritedRows_(columns, today, p)
-    const isStudent = new Set(students.map(s => s.index))
-    const col = Math.max(sheet.getLastColumn(), FIRST_LESSON_COL - 1) + 1
-    ensureSize_(sheet, HEADER_ROWS + bodyRows, col)
-    sheet.getRange(1, col, HEADER_ROWS - 1, 1).setNumberFormat('@').setValues([[today], [String(p)], [classInfo.subject], [id]])
-    if (bodyRows > 0) {
-      const cells = Array.from({ length: bodyRows }, (_, i) =>
-        [!isStudent.has(i) ? '' : inheritedSymbolOf_(inherited, i)])
-      sheet.getRange(HEADER_ROWS + 1, col, bodyRows, 1).setValues(cells)
-    }
-    return { date: today, period: p, inherited: inheritedByNumber_(inherited, students) }
+    if (findLessonCol_(columns, id, date, p)) throw new Error(`${date}の${p}限の授業日は既にあります。`)
+    const inherited = inheritedByNumber_(inheritedRows_(columns, date, p), students)
+    appendUnrecordedLessons_(sheet, bodyRows, classInfo, [{ date, period: p }])
+    return { date, period: p, inherited }
   })
 }
 
