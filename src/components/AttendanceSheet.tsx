@@ -7,6 +7,7 @@ import { autoPeriod, periodsOn, weekdayOf } from '../utils/lessonPeriod'
 import { formatLesson } from '../utils/remainingLessons'
 import { collectNotes, hasNote } from '../utils/noteList'
 import { useSchedule } from '../hooks/useSchedule'
+import { copyText } from '../utils/copyText'
 import { absenceHours, csvFileName, csvLine, inPeriod, lessonsIn, outsideTermCount, periodFor, periodOptions, statsOf, ymdTokyo } from '../utils/termStats'
 
 interface Props {
@@ -14,6 +15,7 @@ interface Props {
   classNameLabel: string
   cls: SchoolClass
   isDark: boolean
+  initialPeriod?: number
 }
 
 const FLUSH_DELAY_MS = 800
@@ -48,25 +50,7 @@ const SUMMARY_COLS: SummaryCol[] = [
   { label: '出席率', bg: 'bg-blue-50 dark:bg-blue-900/30', value: s => s.rate, unit: '%' },
 ]
 
-// GAS の iframe で Clipboard API が使えない場合に備え、textarea + execCommand に落とす
-const copyText = async (text: string) => {
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.setAttribute('readonly', '')
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    const ok = document.execCommand('copy')
-    ta.remove()
-    if (!ok) throw new Error('copy failed')
-  }
-}
-
-export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props) {
+export function AttendanceSheet({ classId, classNameLabel, cls, isDark, initialPeriod }: Props) {
   const { schedule } = useSchedule()
   const [pickedPeriod, setPickedPeriod] = useState<string | null>(null) // 選んだ期間の key（学期は開始日、年度は「年度」）。覚えない（開くたびに今の学期）
   const [data, setDataRaw] = useState<AttendanceData | null>(() => attendanceCache.get(classId) ?? null)
@@ -96,7 +80,16 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const [selCol, setSelCol] = useState<string | null>(null)
   const [copiedCol, setCopiedCol] = useState<string | null>(null) // コピーした集計列の見出し（少しの間「コピー済」と出す）
   const [selRow, setSelRow] = useState<number | null>(null)
-  useEffect(() => { setSelCol(null); setSelRow(null) }, [classId])
+  const [urlNotice, setUrlNotice] = useState<string | null>(null)
+  const autoColRef = useRef<string | null>(null)
+  const autoAppliedRef = useRef(false)
+  useEffect(() => {
+    autoColRef.current = null
+    autoAppliedRef.current = false
+    setSelCol(null)
+    setSelRow(null)
+    setUrlNotice(null)
+  }, [classId, initialPeriod])
 
   // ponytail: タップのたびに同期通信すると点呼が遅くなるため、ローカルへ即時反映しつつ
   // 編集をため込んでデバウンスでまとめて送信する。number+授業日（日付＋時限）をキーに最新値だけ残す。
@@ -106,11 +99,25 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const load = useCallback(async () => {
     setLoadError(null)
     try {
-      setData(await api.getAttendanceData(classId))
+      const fetched = await api.getAttendanceData(classId)
+      setData(fetched)
+      if (initialPeriod != null && !autoAppliedRef.current) {
+        autoAppliedRef.current = true
+        const targetKey = lessonKey({ date: ymdTokyo(new Date()), period: initialPeriod })
+        if (fetched.lessons.some(l => lessonKey(l) === targetKey)) {
+          autoColRef.current = targetKey
+          setSelCol(targetKey)
+          setIsLocked(false)
+          setUrlNotice(null)
+        } else {
+          autoColRef.current = null
+          setUrlNotice(`今日の${initialPeriod}限の授業日はありません`)
+        }
+      }
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : String(e))
     }
-  }, [classId])
+  }, [classId, initialPeriod])
 
   useEffect(() => { load() }, [load])
 
@@ -166,6 +173,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
 
   // busy 中は入力を受け付けないので、開いている入力欄も閉じる
   const startBusy = () => {
+    autoColRef.current = null
     setBusy(true)
     setSelCol(null)
     setSelRow(null)
@@ -337,8 +345,12 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   // 集計・表・CSV は選んだ期間（学期または年度）の授業日だけ。未記録の数・残り授業回数・授業日の追加は期間に関係しない
   const periods = periodOptions(schedule?.terms ?? [])
   const period = periods.find(p => p.key === pickedPeriod) ?? periodFor(periods, todayYmd())
-  // 期間が変わったら（手で切り替えたときも、予定が届いて自動で切り替わったときも）選択を外す。見えていない授業日に入力できないように
-  useEffect(() => { setSelCol(null); setSelRow(null) }, [period.key])
+  // 期間が変わったら（手で切り替えたときも、予定が届いて自動で切り替わったときも）選択を外す。見えていない授業日に入力できないように。
+  // ただし URL 起動時の自動選択は今日の授業日なので、予定取得後の自動切り替えでは外さない。
+  useEffect(() => {
+    setSelCol(prev => (prev && prev === autoColRef.current ? prev : null))
+    setSelRow(null)
+  }, [period.key])
   // 授業日を作った・変えた日付が今の期間の外なら、その日付の学期（無ければ年度）に切り替えて、作った列が見えるようにする
   const showPeriodOf = (date: string) => { if (!inPeriod(date, period)) setPickedPeriod(periodFor(periods, date).key) }
   const shownLessons = data ? lessonsIn(data.lessons, period) : []
@@ -472,13 +484,18 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
 
   return (
     <div className={`p-2 ${isLocked ? '' : 'pb-72'}`}>
+      {urlNotice && (
+        <div role="status" className="mb-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
+          {urlNotice}
+        </div>
+      )}
       <RemainingLessons timetable={cls.timetable} gradeClass={cls.gradeClass} className="block mb-1" />
       {/* 期間の切り替え（学期・年度）。選んだ期間の授業日の列と集計だけを出す */}
       <div className="flex gap-2 mb-2 flex-wrap items-center">
         {periods.map(p => (
           <button
             key={p.key}
-            onClick={() => setPickedPeriod(p.key)}
+            onClick={() => { autoColRef.current = null; setPickedPeriod(p.key) }}
             className={`px-4 py-2 rounded text-lg font-medium border ${p.key === period.key ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-300 dark:border-gray-600 dark:text-gray-300'}`}
           >
             {p.name}
