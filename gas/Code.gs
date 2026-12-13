@@ -342,6 +342,11 @@ function getMyEmail() {
   return Session.getActiveUser().getEmail()
 }
 
+// T54: Web アプリの /exec URL を返す（授業時間に開く設定画面の URL 作成に使う）
+function getWebAppUrl() {
+  return ScriptApp.getService().getUrl() || ''
+}
+
 function listClasses() {
   const ss = getAttendanceSs_()
   const sheet = ss.getSheetByName(CLASS_LIST_SHEET)

@@ -10,10 +10,35 @@ interface GoogleScriptRunner {
 // メソッドを静的に型付けできない。ここだけ index シグネチャに逃がす。
 type GoogleScriptRunnerCallable = GoogleScriptRunner & Record<string, (...args: unknown[]) => void>
 
+type GoogleScriptUrl = {
+  getLocation?: (callback: (loc: { parameter?: Record<string, string> }) => void) => void
+}
+
 declare global {
   interface Window {
-    google?: { script?: { run?: GoogleScriptRunnerCallable } }
+    google?: { script?: { run?: GoogleScriptRunnerCallable; url?: GoogleScriptUrl } }
   }
+}
+
+// URL パラメータを読む。GAS の iframe では location.search が空のため google.script.url.getLocation を使う。
+// GAS 外（npm run dev）では location.search から読む。
+export function getUrlParams(): Promise<Record<string, string>> {
+  const getLocation = window.google?.script?.url?.getLocation
+  if (getLocation) {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve({}), 3000)
+      try {
+        getLocation(loc => {
+          clearTimeout(timer)
+          resolve(loc?.parameter ?? {})
+        })
+      } catch {
+        clearTimeout(timer)
+        resolve({})
+      }
+    })
+  }
+  return Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search)))
 }
 
 // ponytail: fetch+doPost方式を試したが、サンドボックスiframe→script.google.comへの
@@ -94,4 +119,6 @@ export const api = {
   recordShr: (groupSsId: string, date: string) => run<void>('recordShr', groupSsId, date),
   // T40 スパイク: 操作者のメールアドレスが取れるか（取れなければ空文字）
   getMyEmail: () => run<string>('getMyEmail'),
+  // T54: Web アプリの /exec URL を返す
+  getWebAppUrl: () => run<string>('getWebAppUrl'),
 }

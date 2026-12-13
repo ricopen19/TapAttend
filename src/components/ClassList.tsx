@@ -8,6 +8,9 @@ interface Props {
   onSelectClass: (c: SchoolClass) => void
   onManageStudents: (id: string, name: string) => void
   onOpenBoard: () => void
+  onOpenUrlSettings: (classes: SchoolClass[] | null) => void
+  urlNotice?: string | null
+  onDismissNotice?: () => void
 }
 
 const displayName = (c: SchoolClass) => `${c.gradeClass} ${c.subject}`
@@ -21,7 +24,7 @@ const isSubmitEnter = (e: KeyboardEvent) =>
 // load() 経由でこのキャッシュも更新される。
 let classListCache: SchoolClass[] | null = null
 
-export function ClassList({ onSelectClass, onManageStudents, onOpenBoard }: Props) {
+export function ClassList({ onSelectClass, onManageStudents, onOpenBoard, onOpenUrlSettings, urlNotice, onDismissNotice }: Props) {
   const [classes, setClasses] = useState<SchoolClass[] | null>(() => classListCache)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [showAddForm, setShowAddForm] = useState(false)
@@ -154,6 +157,14 @@ export function ClassList({ onSelectClass, onManageStudents, onOpenBoard }: Prop
 
   return (
     <div className="p-4 max-w-lg mx-auto">
+      {urlNotice && (
+        <div role="status" className="mb-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+          <span>{urlNotice}</span>
+          {onDismissNotice && (
+            <button onClick={onDismissNotice} className="text-xs underline shrink-0">閉じる</button>
+          )}
+        </div>
+      )}
       <button onClick={onOpenBoard} className="w-full mb-3 min-h-[56px] rounded-lg bg-blue-600 text-white text-xl font-bold active:opacity-70">
         今日の出欠
       </button>
@@ -215,19 +226,28 @@ export function ClassList({ onSelectClass, onManageStudents, onOpenBoard }: Prop
         )}
       </div>
 
-      <button
-        onClick={() => (registered ? setShowTimetable(true) : alert('先に担当教員名を登録してください'))}
-        className="text-sm text-blue-600 dark:text-blue-400 mb-2 mr-4"
-      >
-        時間割を登録
-      </button>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 mb-2">
+        <button
+          onClick={() => (registered ? setShowTimetable(true) : alert('先に担当教員名を登録してください'))}
+          className="text-sm text-blue-600 dark:text-blue-400"
+        >
+          時間割を登録
+        </button>
 
-      <button
-        onClick={() => setShowAddForm(v => !v)}
-        className="text-sm text-blue-600 dark:text-blue-400 mb-2"
-      >
-        {showAddForm ? '× 閉じる' : '＋ クラスを追加'}
-      </button>
+        <button
+          onClick={() => setShowAddForm(v => !v)}
+          className="text-sm text-blue-600 dark:text-blue-400"
+        >
+          {showAddForm ? '× 閉じる' : '＋ クラスを追加'}
+        </button>
+
+        <button
+          onClick={() => onOpenUrlSettings(classes)}
+          className="text-sm text-blue-600 dark:text-blue-400"
+        >
+          授業時間に開く設定
+        </button>
+      </div>
 
       {showAddForm && (
         <>
