@@ -8,6 +8,7 @@ import { GroupBoard } from './components/GroupBoard'
 import { UrlSettings } from './components/UrlSettings'
 import { ManualLink } from './components/ManualLink'
 import { useDarkMode } from './hooks/useDarkMode'
+import { useTeacher } from './hooks/useTeacher'
 import { weekdayOf } from './utils/lessonPeriod'
 import { findClassForSlot, parseOpenParams } from './utils/openByUrl'
 import { ymdTokyo } from './utils/termStats'
@@ -30,9 +31,8 @@ function App() {
   // URL のパラメータを読み終える前に、先生がホームから別の画面を開いたら、URL での起動はやめる
   const navigatedRef = useRef(false)
   const { isDark, toggle: toggleDark } = useDarkMode()
-  // T40 スパイク: executeAs USER_DEPLOYING のまま操作者のメールが取れるかを確かめる表示。本人のアドレスだけが出る
-  const [myEmail, setMyEmail] = useState<string | null>(null)
-  useEffect(() => { api.getMyEmail().then(setMyEmail, () => setMyEmail('')) }, [])
+  // 担当フィルタの登録名。画面下の「ログイン中」は、どのアカウントで担当教員名が決まったかを示す
+  const { teacherName, myEmail, saveError: teacherSaveError, selectTeacher, dismissSaveError } = useTeacher()
 
   useEffect(() => {
     let alive = true
@@ -130,6 +130,10 @@ function App() {
         )}
         {screen.type === 'home' && (
           <ClassList
+            teacherName={teacherName}
+            onSelectTeacher={selectTeacher}
+            teacherSaveError={teacherSaveError}
+            onDismissTeacherSaveError={dismissSaveError}
             onSelectClass={c =>
               openFromHome({ type: 'attendance', classId: c.id, className: `${c.gradeClass} ${c.subject}`, cls: c })
             }
