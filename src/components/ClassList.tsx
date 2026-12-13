@@ -231,10 +231,6 @@ export function ClassList({
                     if (v) onSelectTeacher(v)
                   }
                 }}
-                onBlur={e => {
-                  const v = e.target.value.trim()
-                  if (v) onSelectTeacher(v)
-                }}
                 className="border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1"
               />
             )}
@@ -314,7 +310,10 @@ export function ClassList({
       {teacherSaveError && (
         <div role="alert" className="mb-3 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-900/30 px-3 py-2 text-sm text-red-700 dark:text-red-200 flex items-center justify-between gap-2">
           <span>{teacherSaveError}</span>
-          <button onClick={onDismissTeacherSaveError} className="text-xs underline shrink-0">閉じる</button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button onClick={() => onSelectTeacher(teacherName)} className="text-xs underline">もう一度保存</button>
+            <button onClick={onDismissTeacherSaveError} className="text-xs underline">閉じる</button>
+          </div>
         </div>
       )}
 

@@ -37,7 +37,7 @@ function App() {
   const [teacherSaveError, setTeacherSaveError] = useState<string | null>(null)
   const userChangedTeacherRef = useRef(false)
   const myTeacherPromiseRef = useRef<Promise<string> | null>(null)
-  const saveSeqRef = useRef(0)
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     if (teacherName) localStorage.setItem('tapattend-teacher', teacherName)
@@ -59,7 +59,9 @@ function App() {
           const local = (localStorage.getItem('tapattend-teacher') || '').trim()
           if (local) {
             // 移行後に初めて開いたとき: 何も聞かずに教員タブへ足す（失敗は表示しない）
-            api.setMyTeacher(local).catch(() => {})
+            saveChainRef.current = saveChainRef.current.then(() =>
+              api.setMyTeacher(local).catch(() => {}),
+            )
           }
         }
         return email
@@ -74,22 +76,24 @@ function App() {
     return () => { alive = false }
   }, [])
 
-  const selectTeacher = async (name: string) => {
+  const selectTeacher = (name: string) => {
     const trimmed = name.trim()
     if (!trimmed) return
     userChangedTeacherRef.current = true
     setTeacherName(trimmed)
     setTeacherSaveError(null)
-    const seq = ++saveSeqRef.current
-    const email = myEmail !== null ? myEmail : await (myTeacherPromiseRef.current ?? Promise.resolve(''))
-    if (!email || seq !== saveSeqRef.current) return
-    try {
-      await api.setMyTeacher(trimmed)
-    } catch {
-      if (seq === saveSeqRef.current) {
-        setTeacherSaveError('名前をサーバに保存できませんでした。もう一度選んでください')
+    const run = saveChainRef.current.then(async () => {
+      const email = await (myTeacherPromiseRef.current ?? Promise.resolve(''))
+      if (!email) return
+      try {
+        await api.setMyTeacher(trimmed)
+      } catch {
+        if (saveChainRef.current === run) {
+          setTeacherSaveError('名前をサーバに保存できませんでした。')
+        }
       }
-    }
+    })
+    saveChainRef.current = run
   }
 
   useEffect(() => {
