@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, getUrlParams } from './gas/api'
 import { ClassList } from './components/ClassList'
 import { AttendanceSheet } from './components/AttendanceSheet'
@@ -26,6 +26,8 @@ function App() {
   const [screen, setScreen] = useState<Screen>({ type: 'home' })
   const [urlNotice, setUrlNotice] = useState<string | null>(null)
   const [bootAttempt, setBootAttempt] = useState(0)
+  // URL のパラメータを読み終える前に、先生がホームから別の画面を開いたら、URL での起動はやめる
+  const navigatedRef = useRef(false)
   const { isDark, toggle: toggleDark } = useDarkMode()
   // T40 スパイク: executeAs USER_DEPLOYING のまま操作者のメールが取れるかを確かめる表示。本人のアドレスだけが出る
   const [myEmail, setMyEmail] = useState<string | null>(null)
@@ -37,11 +39,15 @@ function App() {
       const params = await getUrlParams()
       if (!alive) return
       const parsed = parseOpenParams(params)
-      if (!parsed) return
+      if (!parsed) {
+        setScreen(s => (s.type === 'booting' ? { type: 'home' } : s)) // 再読み込みでパラメータが取れなかったとき、読み込み中のまま止めない
+        return
+      }
+      if (navigatedRef.current) return
       setScreen({ type: 'booting' })
       try {
         const classes = await api.listClasses()
-        if (!alive) return
+        if (!alive || navigatedRef.current) return
         const day = weekdayOf(ymdTokyo(new Date()))
         const matched = findClassForSlot(classes, day, parsed.period, parsed.teacher)
         if (matched) {
@@ -65,6 +71,7 @@ function App() {
   }, [bootAttempt])
 
   const openFromHome = (next: Screen) => {
+    navigatedRef.current = true
     setUrlNotice(null)
     setScreen(next)
   }

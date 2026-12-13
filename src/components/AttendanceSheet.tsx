@@ -495,7 +495,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark, initialP
             type="button"
             onClick={() => setUrlNotice(null)}
             aria-label="閉じる"
-            className="shrink-0 px-1 text-base leading-none hover:opacity-70"
+            className="shrink-0 min-w-[44px] min-h-[44px] text-xl leading-none hover:opacity-70"
           >
             ×
           </button>
