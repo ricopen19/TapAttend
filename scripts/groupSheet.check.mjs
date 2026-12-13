@@ -3,14 +3,21 @@
 import fs from 'node:fs'
 import vm from 'node:vm'
 
-// GAS は同じプロジェクトの .gs を1つの名前空間で、clasp では名前順に実行する（Board.gs が Code.gs より先）。
-// 一方のトップレベルが他方の定義を読む誤りを見つけるため、両方の読み込み順で評価する（上のトップレベルの実行が通ること）
-for (const order of [['Board.gs', 'Code.gs'], ['Code.gs', 'Board.gs']]) {
+// GAS は同じプロジェクトの .gs を1つの名前空間で、clasp では名前順に実行する（Board.gs が Code.gs より先、Teachers.gs が後）。
+// 一方のトップレベルが他方の定義を読む誤りを見つけるため、すべての読み込み順で評価する（上のトップレベルの実行が通ること）
+for (const order of [
+  ['Board.gs', 'Code.gs', 'Teachers.gs'],
+  ['Board.gs', 'Teachers.gs', 'Code.gs'],
+  ['Code.gs', 'Board.gs', 'Teachers.gs'],
+  ['Code.gs', 'Teachers.gs', 'Board.gs'],
+  ['Teachers.gs', 'Board.gs', 'Code.gs'],
+  ['Teachers.gs', 'Code.gs', 'Board.gs'],
+]) {
   vm.runInNewContext(order.map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n'))
 }
-const src = ['Board.gs', 'Code.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
-const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_ } = vm.runInNewContext(
-  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_ })',
+const src = ['Board.gs', 'Code.gs', 'Teachers.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
+const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_ } = vm.runInNewContext(
+  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_ })',
 )
 const { lessonsToCreate } = await import('../src/utils/remainingLessons.ts')
 
@@ -271,6 +278,24 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   }
   const read = readGroupSheet_(sheet, false)
   eq(read.columns.map(c => [c.period, c.classId, c.state]), [[0, 'SHR', 'unrecorded'], [1, 'c1', 'recorded'], [null, 'c1', 'recorded']], 'SHR は時限 0 で読む')
+}
+
+// --- 教員の登録・照合（T57） ---
+{
+  eq(lookupTeacher_([], 'a@x.jp'), '', '行なし、a@x.jp で照合 → 名前は空')
+  eq(lookupTeacher_([[' A@X.jp ', '田中']], 'a@x.jp'), '田中', 'メールの大文字小文字と前後空白を無視して照合')
+  eq(planTeacherWrite_([], 'a@x.jp', '田中'), { action: 'append', email: 'a@x.jp', teacher: '田中' }, '行なし、a@x.jp・田中で登録 → 1行足す')
+  eq(planTeacherWrite_([['A@x.jp', '田中']], 'a@x.jp', '佐藤'), { action: 'update', rowOffset: 0, teacher: '佐藤' }, '既存行があれば佐藤に書き換え、行は足さない')
+  {
+    const dupRows = [['a@x.jp', '田中'], ['a@x.jp', '鈴木']]
+    eq(lookupTeacher_(dupRows, 'a@x.jp'), '田中', '同じメールが複数行あれば上の行を使う')
+    eq(planTeacherWrite_(dupRows, 'a@x.jp', '佐藤'), { action: 'update', rowOffset: 0, teacher: '佐藤' }, '同じメールが複数行あれば1行目を書き換える')
+  }
+  eq(planTeacherWrite_([['b@x.jp', '田中']], 'a@x.jp', '田中'), { action: 'append', email: 'a@x.jp', teacher: '田中' }, '同じ担当教員名の行があっても止めずに1行足す')
+  eq(planTeacherWrite_([], 'a@x.jp', '  田中 '), { action: 'append', email: 'a@x.jp', teacher: '田中' }, '前後の空白を除いて保存')
+  let threw = false
+  try { planTeacherWrite_([], 'a@x.jp', '   ') } catch { threw = true }
+  eq(threw, true, '空の名前は保存せずエラーにする')
 }
 
 console.log('groupSheet: OK')

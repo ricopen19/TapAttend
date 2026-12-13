@@ -5,6 +5,10 @@ import { RemainingLessons } from './RemainingLessons'
 import { TimetableGrid } from './TimetableGrid'
 
 interface Props {
+  teacherName: string
+  onSelectTeacher: (name: string) => void
+  teacherSaveError: string | null
+  onDismissTeacherSaveError: () => void
   onSelectClass: (c: SchoolClass) => void
   onManageStudents: (id: string, name: string) => void
   onOpenBoard: () => void
@@ -24,7 +28,18 @@ const isSubmitEnter = (e: KeyboardEvent) =>
 // load() 経由でこのキャッシュも更新される。
 let classListCache: SchoolClass[] | null = null
 
-export function ClassList({ onSelectClass, onManageStudents, onOpenBoard, onOpenUrlSettings, urlNotice, onDismissNotice }: Props) {
+export function ClassList({
+  teacherName,
+  onSelectTeacher,
+  teacherSaveError,
+  onDismissTeacherSaveError,
+  onSelectClass,
+  onManageStudents,
+  onOpenBoard,
+  onOpenUrlSettings,
+  urlNotice,
+  onDismissNotice,
+}: Props) {
   const [classes, setClasses] = useState<SchoolClass[] | null>(() => classListCache)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [showAddForm, setShowAddForm] = useState(false)
@@ -39,15 +54,10 @@ export function ClassList({ onSelectClass, onManageStudents, onOpenBoard, onOpen
   const [addError, setAddError] = useState<string | null>(null)
   const [editError, setEditError] = useState<string | null>(null)
 
-  // 担当フィルタ（T34, docs/spec.md）: 端末ローカルのみ。認証はせず、名前の完全一致で一覧を畳む。
-  const [teacherName, setTeacherName] = useState(() => localStorage.getItem('tapattend-teacher') || '')
+  // 担当フィルタの表示切り替え（T34）: 登録名は親（App）が教員タブ・localStorage と同期して渡す
   const [classFilter, setClassFilter] = useState<'mine' | 'all'>(
     () => (localStorage.getItem('tapattend-class-filter') === 'all' ? 'all' : 'mine'),
   )
-  useEffect(() => {
-    if (teacherName) localStorage.setItem('tapattend-teacher', teacherName)
-    else localStorage.removeItem('tapattend-teacher')
-  }, [teacherName])
   useEffect(() => { localStorage.setItem('tapattend-class-filter', classFilter) }, [classFilter])
 
   const load = async () => {
@@ -169,21 +179,18 @@ export function ClassList({ onSelectClass, onManageStudents, onOpenBoard, onOpen
         今日の出欠
       </button>
 
-      {/* 担当フィルタ（T34） */}
+      {/* 担当フィルタ（T34, T57） */}
       <div className="mb-3 text-sm">
         {registered ? (
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-gray-500 dark:text-gray-400">絞り込み:</span>
             <select
               value={teacherName.trim()}
-              onChange={e => setTeacherName(e.target.value)}
+              onChange={e => onSelectTeacher(e.target.value)}
               className="border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1"
             >
               {teacherOptions.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
-            <button onClick={() => setTeacherName('')} className="text-xs text-gray-400">
-              登録解除
-            </button>
             <div className="ml-auto flex rounded border border-gray-300 dark:border-gray-600 overflow-hidden">
               {(['mine', 'all'] as const).map(f => (
                 <button
@@ -207,7 +214,7 @@ export function ClassList({ onSelectClass, onManageStudents, onOpenBoard, onOpen
             {teacherOptions.length > 0 ? (
               <select
                 value=""
-                onChange={e => e.target.value && setTeacherName(e.target.value)}
+                onChange={e => e.target.value && onSelectTeacher(e.target.value)}
                 className="border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1"
               >
                 <option value="">教員を選択</option>
@@ -217,8 +224,17 @@ export function ClassList({ onSelectClass, onManageStudents, onOpenBoard, onOpen
               <input
                 type="text"
                 placeholder="担当教員名"
-                onKeyDown={e => { if (isSubmitEnter(e)) setTeacherName(e.currentTarget.value.trim()) }}
-                onBlur={e => setTeacherName(e.target.value.trim())}
+                onKeyDown={e => {
+                  if (isSubmitEnter(e)) {
+                    const v = e.currentTarget.value.trim()
+                    e.currentTarget.value = ''
+                    if (v) onSelectTeacher(v)
+                  }
+                }}
+                onBlur={e => {
+                  const v = e.target.value.trim()
+                  if (v) onSelectTeacher(v)
+                }}
                 className="border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded px-2 py-1"
               />
             )}
@@ -294,6 +310,13 @@ export function ClassList({ onSelectClass, onManageStudents, onOpenBoard, onOpen
       )}
 
       <p className="text-sm text-gray-500 dark:text-gray-400 mb-1 mt-3">クラス/教科一覧</p>
+
+      {teacherSaveError && (
+        <div role="alert" className="mb-3 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-900/30 px-3 py-2 text-sm text-red-700 dark:text-red-200 flex items-center justify-between gap-2">
+          <span>{teacherSaveError}</span>
+          <button onClick={onDismissTeacherSaveError} className="text-xs underline shrink-0">閉じる</button>
+        </div>
+      )}
 
       {loadError && (
         <div className="text-center py-8">

@@ -337,11 +337,6 @@ function createdThrough_(v) {
   return /^\d{4}-\d{2}-\d{2}$/.test(ymd) ? ymd : ''
 }
 
-// T40 スパイク: executeAs USER_DEPLOYING のまま、Web アプリを開いた人のメールが取れるか。同じドメインなら取れる見込み、取れなければ空文字
-function getMyEmail() {
-  return Session.getActiveUser().getEmail()
-}
-
 // T54: Web アプリの /exec URL を返す（授業時間に開く設定画面の URL 作成に使う）
 function getWebAppUrl() {
   return ScriptApp.getService().getUrl() || ''

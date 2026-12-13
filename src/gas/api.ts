@@ -117,8 +117,9 @@ export const api = {
   },
   saveBoardEdits: (groupSsId: string, edits: AttendanceEdit[]) => run<void>('saveBoardEdits', groupSsId, edits),
   recordShr: (groupSsId: string, date: string) => run<void>('recordShr', groupSsId, date),
-  // T40 スパイク: 操作者のメールアドレスが取れるか（取れなければ空文字）
-  getMyEmail: () => run<string>('getMyEmail'),
+  // T57: 開いた人のメールアドレスと「教員」タブの担当教員名を返す（メールが取れなければ両方空文字）
+  getMyTeacher: () => run<{ email: string; teacher: string }>('getMyTeacher'),
+  setMyTeacher: (name: string) => run<void>('setMyTeacher', name),
   // T54: Web アプリの /exec URL を返す
   getWebAppUrl: () => run<string>('getWebAppUrl'),
 }

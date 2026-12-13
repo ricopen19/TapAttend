@@ -30,9 +30,67 @@ function App() {
   // URL のパラメータを読み終える前に、先生がホームから別の画面を開いたら、URL での起動はやめる
   const navigatedRef = useRef(false)
   const { isDark, toggle: toggleDark } = useDarkMode()
-  // T40 スパイク: executeAs USER_DEPLOYING のまま操作者のメールが取れるかを確かめる表示。本人のアドレスだけが出る
+  // どのアカウントで担当教員名が決まったかを示す（メールが取れなければ「（取得できませんでした）」となり端末保存のみで動く）
   const [myEmail, setMyEmail] = useState<string | null>(null)
-  useEffect(() => { api.getMyEmail().then(setMyEmail, () => setMyEmail('')) }, [])
+  // 担当フィルタ（T34, T57）: 端末の localStorage で先に表示し、起動時に1回だけ教員タブと同期する
+  const [teacherName, setTeacherName] = useState(() => localStorage.getItem('tapattend-teacher') || '')
+  const [teacherSaveError, setTeacherSaveError] = useState<string | null>(null)
+  const userChangedTeacherRef = useRef(false)
+  const myTeacherPromiseRef = useRef<Promise<string> | null>(null)
+  const saveSeqRef = useRef(0)
+
+  useEffect(() => {
+    if (teacherName) localStorage.setItem('tapattend-teacher', teacherName)
+    else localStorage.removeItem('tapattend-teacher')
+  }, [teacherName])
+
+  useEffect(() => {
+    let alive = true
+    const p = api.getMyTeacher().then(
+      res => {
+        const email = (res?.email ?? '').trim()
+        const serverTeacher = (res?.teacher ?? '').trim()
+        if (!alive) return email
+        setMyEmail(email)
+        if (!email || userChangedTeacherRef.current) return email
+        if (serverTeacher) {
+          setTeacherName(serverTeacher)
+        } else {
+          const local = (localStorage.getItem('tapattend-teacher') || '').trim()
+          if (local) {
+            // 移行後に初めて開いたとき: 何も聞かずに教員タブへ足す（失敗は表示しない）
+            api.setMyTeacher(local).catch(() => {})
+          }
+        }
+        return email
+      },
+      () => {
+        if (!alive) return ''
+        setMyEmail('')
+        return ''
+      },
+    )
+    myTeacherPromiseRef.current = p
+    return () => { alive = false }
+  }, [])
+
+  const selectTeacher = async (name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    userChangedTeacherRef.current = true
+    setTeacherName(trimmed)
+    setTeacherSaveError(null)
+    const seq = ++saveSeqRef.current
+    const email = myEmail !== null ? myEmail : await (myTeacherPromiseRef.current ?? Promise.resolve(''))
+    if (!email || seq !== saveSeqRef.current) return
+    try {
+      await api.setMyTeacher(trimmed)
+    } catch {
+      if (seq === saveSeqRef.current) {
+        setTeacherSaveError('名前をサーバに保存できませんでした。もう一度選んでください')
+      }
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -130,6 +188,10 @@ function App() {
         )}
         {screen.type === 'home' && (
           <ClassList
+            teacherName={teacherName}
+            onSelectTeacher={selectTeacher}
+            teacherSaveError={teacherSaveError}
+            onDismissTeacherSaveError={() => setTeacherSaveError(null)}
             onSelectClass={c =>
               openFromHome({ type: 'attendance', classId: c.id, className: `${c.gradeClass} ${c.subject}`, cls: c })
             }
