@@ -513,6 +513,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
         <button onClick={exportCsv} className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-3 py-1.5 rounded text-sm">
           CSV出力
         </button>
+        <span className="text-sm text-gray-500 dark:text-gray-400">右端の集計の列名を押すと、その列をコピー</span>
         <button
           onClick={() => {
             if (!isLocked) { setSelCol(null); setSelRow(null) }
