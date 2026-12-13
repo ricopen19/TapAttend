@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../gas/api'
 import type { SchoolClass } from '../types'
 import { copyText } from '../utils/copyText'
+import { ManualLink } from './ManualLink'
 import { buildOpenUrl, slotsByPeriodForTeacher, uniqueTeachers } from '../utils/openByUrl'
 
 interface Props {
@@ -51,7 +52,7 @@ export function UrlSettings({ initialClasses }: Props) {
   return (
     <div className="p-4 max-w-lg mx-auto">
       <p className="mb-4 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/30 p-3 text-sm text-gray-700 dark:text-gray-200 leading-relaxed">
-        ショートカット App →＋→説明欄に『毎週◯曜の◯時◯分に（URL）を開く』と書く。時限ごとに1件。土曜の開始時刻が平日と違うときは土曜だけ別に1件
+        ショートカット App →＋→説明欄に『毎週◯曜の◯時◯分に（URL）を開く』と書く。時限ごとに1件。土曜の開始時刻が平日と違うときは土曜だけ別に1件。画像つきの手順は<ManualLink />へ
       </p>
 
       {loadError ? (

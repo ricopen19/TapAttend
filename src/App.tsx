@@ -6,6 +6,7 @@ import { StudentManager } from './components/StudentManager'
 import { TodayBoard } from './components/TodayBoard'
 import { GroupBoard } from './components/GroupBoard'
 import { UrlSettings } from './components/UrlSettings'
+import { ManualLink } from './components/ManualLink'
 import { useDarkMode } from './hooks/useDarkMode'
 import { weekdayOf } from './utils/lessonPeriod'
 import { findClassForSlot, parseOpenParams } from './utils/openByUrl'
@@ -159,9 +160,10 @@ function App() {
         {screen.type === 'group' && <GroupBoard groupSsId={screen.groupSsId} />}
         {screen.type === 'urlSettings' && <UrlSettings initialClasses={screen.initialClasses} />}
       </main>
-      {myEmail !== null && (
-        <footer className="px-4 py-6 text-xs text-gray-400">ログイン中：{myEmail || '（取得できませんでした）'}</footer>
-      )}
+      <footer className="px-4 py-6 text-xs text-gray-400 flex gap-4">
+        <ManualLink />
+        {myEmail !== null && <span>ログイン中：{myEmail || '（取得できませんでした）'}</span>}
+      </footer>
     </div>
   )
 }
