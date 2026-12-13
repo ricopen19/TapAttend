@@ -140,6 +140,39 @@ function lessonsToCreate_(timetable, grade, from, to, schedule) {
   return out
 }
 
+// クライアントから渡された ID の照合（T58）
+const ALLOWED_IDS_CACHE_KEY = 'allowedClassIds1'
+const ALLOWED_IDS_CACHE_TTL = 600
+const GROUP_SS_NOT_FOUND = '学年組が見つかりません。画面を開き直してください。'
+const CLASS_NOT_FOUND = 'クラスが見つかりません。画面を開き直してください。'
+
+function isNonBlankString_(value) {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+// 許可 classId の一覧から、完全一致照合用のセット（classIds, groupSsIds）を組み立てる。
+// groupSsId は classId の CLASS_ID_SEP より前の部分から導出する。
+function buildAllowedIds_(classIds) {
+  const classIdSet = new Set()
+  const groupSsIdSet = new Set()
+  if (Array.isArray(classIds)) {
+    classIds.forEach(id => {
+      if (!isNonBlankString_(id)) return
+      classIdSet.add(id)
+      const sep = id.indexOf(CLASS_ID_SEP)
+      if (sep > 0) groupSsIdSet.add(id.slice(0, sep))
+    })
+  }
+  return { classIds: classIdSet, groupSsIds: groupSsIdSet }
+}
+
+// 型チェック・空白のみチェックを含め、trim なしの完全一致で許可判定する。
+function isAllowedId_(allowed, kind, value) {
+  if (!isNonBlankString_(value)) return false
+  const set = kind === 'groupSsId' ? allowed.groupSsIds : allowed.classIds
+  return set.has(value)
+}
+
 // クラス作成/削除や出欠の書き込みが複数教員から同時に来た場合の競合を防ぐ
 // ponytail: スクリプト全体で単一ロック。学校規模の同時アクセスなら10秒以内に収まる想定。
 // 待ち時間が問題になったらクラスID単位のロックに分ける。
@@ -288,10 +321,125 @@ function decodeClassId_(id) {
 }
 
 // ponytail: グループスプレッドシートも同じ理由（openByIdの通信コスト）で1回のリクエスト内は使い回す。
-const groupSsCache_ = {}
+const groupSsCache_ = Object.create(null)
+let allowedIdsMemory_ = null
+let allowedIdsCachePutDone_ = false
+
+function activeUserEmail_() {
+  try {
+    return String(Session.getActiveUser().getEmail() || '').trim()
+  } catch (e) {
+    return ''
+  }
+}
+
+function formatInvalidId_(value) {
+  if (value === undefined) return 'undefined'
+  try {
+    return JSON.stringify(value)
+  } catch (e) {
+    return String(value)
+  }
+}
+
+function rejectInvalidId_(kind, value) {
+  const email = activeUserEmail_()
+  console.warn(`未登録の ${kind} が指定されました: email=${email}, ${kind}=${formatInvalidId_(value)}`)
+  throw new Error(kind === 'groupSsId' ? GROUP_SS_NOT_FOUND : CLASS_NOT_FOUND)
+}
+
+function withScriptCache_(label, fn) {
+  let cache = null
+  try {
+    cache = CacheService.getScriptCache()
+  } catch (e) {
+    console.warn('スクリプトキャッシュの取得に失敗しました: ' + e)
+    return null
+  }
+  if (!cache) return null
+  try {
+    return fn(cache)
+  } catch (e) {
+    console.warn(`${label}に失敗しました: ` + e)
+    return null
+  }
+}
+
+function readAllowedIdsCache_() {
+  return withScriptCache_('許可 ID キャッシュの読み取り', cache => {
+    const raw = cache.get(ALLOWED_IDS_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : null
+  })
+}
+
+function writeAllowedIdsCache_(classIds) {
+  withScriptCache_('許可 ID キャッシュの書き込み', cache => {
+    cache.put(ALLOWED_IDS_CACHE_KEY, JSON.stringify(classIds), ALLOWED_IDS_CACHE_TTL)
+  })
+}
+
+function clearAllowedIdsCache_() {
+  allowedIdsMemory_ = null
+  allowedIdsCachePutDone_ = false
+  withScriptCache_('許可 ID キャッシュの削除', cache => {
+    cache.remove(ALLOWED_IDS_CACHE_KEY)
+  })
+}
+
+function syncAllowedIds_(classIds, forcePut) {
+  allowedIdsMemory_ = buildAllowedIds_(classIds)
+  if (forcePut || !allowedIdsCachePutDone_) {
+    writeAllowedIdsCache_(classIds)
+    allowedIdsCachePutDone_ = true
+  }
+  return allowedIdsMemory_
+}
+
+function readAllowedClassIds_() {
+  const sheet = getAttendanceSs_().getSheetByName(CLASS_LIST_SHEET)
+  if (!sheet) return []
+  const lastRow = sheet.getLastRow()
+  if (lastRow < 2) return []
+  return sheet.getRange(2, 3, lastRow - 1, 2).getValues()
+    .filter(row => row[0] && row[1])
+    .map(row => encodeClassId_(row[0], row[1]))
+}
+
+function reloadAllowedIds_() {
+  return syncAllowedIds_(readAllowedClassIds_(), true)
+}
+
+function verifyAllowedId_(kind, value) {
+  if (!isNonBlankString_(value)) rejectInvalidId_(kind, value)
+  if (allowedIdsMemory_ && isAllowedId_(allowedIdsMemory_, kind, value)) return
+
+  let loadedFromMaster = false
+  if (!allowedIdsMemory_) {
+    const cached = readAllowedIdsCache_()
+    if (cached) {
+      allowedIdsMemory_ = buildAllowedIds_(cached)
+      if (isAllowedId_(allowedIdsMemory_, kind, value)) return
+    } else {
+      allowedIdsMemory_ = reloadAllowedIds_()
+      loadedFromMaster = true
+      if (isAllowedId_(allowedIdsMemory_, kind, value)) return
+    }
+  }
+
+  if (!loadedFromMaster) {
+    allowedIdsMemory_ = reloadAllowedIds_()
+    if (isAllowedId_(allowedIdsMemory_, kind, value)) return
+  }
+
+  rejectInvalidId_(kind, value)
+}
 
 function openGroupSs_(groupSsId) {
+  if (!isNonBlankString_(groupSsId)) rejectInvalidId_('groupSsId', groupSsId)
   if (groupSsCache_[groupSsId]) return groupSsCache_[groupSsId]
+  verifyAllowedId_('groupSsId', groupSsId)
   const ss = SpreadsheetApp.openById(groupSsId)
   groupSsCache_[groupSsId] = ss
   return ss
@@ -346,7 +494,10 @@ function listClasses() {
   const ss = getAttendanceSs_()
   const sheet = ss.getSheetByName(CLASS_LIST_SHEET)
   const lastRow = sheet.getLastRow()
-  if (lastRow < 2) return []
+  if (lastRow < 2) {
+    syncAllowedIds_([], false)
+    return []
+  }
   const values = sheet.getRange(2, 1, lastRow - 1, LESSONS_CREATED_COL).getValues()
   // 日付に化けた値を返すと google.script.run が応答しなくなるため、黙って固まらず原因を伝える
   values.forEach((row, i) => {
@@ -354,7 +505,7 @@ function listClasses() {
       throw new Error(`クラス一覧の学年組が日付に変換されています（行 ${i + 2}）。セルを書式なしテキストにして入力し直してください`)
     }
   })
-  return values
+  const classes = values
     .filter(row => row[2] && row[3])
     .map(row => ({
       id: encodeClassId_(row[2], row[3]),
@@ -367,6 +518,8 @@ function listClasses() {
       lessonsCreatedThrough: createdThrough_(row[LESSONS_CREATED_COL - 1]),
     }))
     .sort((a, b) => a.sortOrder - b.sortOrder)
+  syncAllowedIds_(classes.map(c => c.id), false)
+  return classes
 }
 
 function createClass(gradeClass, subject, teacher) {
@@ -596,6 +749,7 @@ function deleteClass(id) {
     }
     row.listSheet.deleteRow(row.rowIndex)
   })
+  clearAllowedIdsCache_()
 }
 
 function getClassInfo_(id) {
@@ -616,6 +770,7 @@ function getGroupSheet_(groupSsId) {
 }
 
 function getClassSheet_(id) {
+  verifyAllowedId_('classId', id)
   return getGroupSheet_(decodeClassId_(id).groupSsId)
 }
 
@@ -835,6 +990,7 @@ function backfillLessons(id) {
 // 返す lessons[].state は recorded / unrecorded / cancelled。inherited は未記録の授業日ごとの「引き継ぎで決まる出欠（出席番号 → 状態）」
 // （クライアントは他クラスの列を持たないのでサーバが返す）。授業日の自動作成もここで行うが、失敗しても出席簿は開けるようにする。
 function getAttendanceData(id) {
+  verifyAllowedId_('classId', id)
   const today = todayTokyo_()
   try {
     const info = getClassInfo_(id)

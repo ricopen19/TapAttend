@@ -16,8 +16,8 @@ for (const order of [
   vm.runInNewContext(order.map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n'))
 }
 const src = ['Board.gs', 'Code.gs', 'Teachers.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
-const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_ } = vm.runInNewContext(
-  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_ })',
+const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_ } = vm.runInNewContext(
+  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_ })',
 )
 const { lessonsToCreate } = await import('../src/utils/remainingLessons.ts')
 
@@ -296,6 +296,508 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   let threw = false
   try { planTeacherWrite_([], 'a@x.jp', '   ') } catch { threw = true }
   eq(threw, true, '空の名前は保存せずエラーにする')
+}
+
+// --- クライアントから渡された ID の照合（T58）: 純粋関数 ---
+{
+  const allowed = buildAllowedIds_(['ss1:数学_田中', 'ss1:英語_佐藤', 'ss2:国語'])
+  eq([...allowed.classIds], ['ss1:数学_田中', 'ss1:英語_佐藤', 'ss2:国語'], '許可 classId セット')
+  eq([...allowed.groupSsIds], ['ss1', 'ss2'], 'classId の : より前から groupSsId セットを導出')
+  eq(isAllowedId_(allowed, 'groupSsId', 'ss1'), true, '正当な groupSsId')
+  eq(isAllowedId_(allowed, 'classId', 'ss1:数学_田中'), true, '正当な classId')
+  eq(isAllowedId_(allowed, 'groupSsId', 'ss1:数学_田中'), false, 'classId を groupSsId として渡すと拒否')
+  eq(isAllowedId_(allowed, 'classId', 'ss1'), false, 'groupSsId を classId として渡すと拒否')
+  eq(isAllowedId_(allowed, 'groupSsId', ' ss1'), false, '先頭空白付き groupSsId は trim せず拒否')
+  eq(isAllowedId_(allowed, 'groupSsId', 'ss1 '), false, '末尾空白付き groupSsId は trim せず拒否')
+  eq(isAllowedId_(allowed, 'classId', ' ss1:数学_田中'), false, '先頭空白付き classId は trim せず拒否')
+  eq(isAllowedId_(allowed, 'classId', 'ss1:数学_田中 '), false, '末尾空白付き classId は trim せず拒否')
+  for (const bad of [null, undefined, '', '   ', 123, {}, ['ss1:数学_田中']]) {
+    eq(isAllowedId_(allowed, 'groupSsId', bad), false, `不正な入力 (groupSsId): ${String(bad)}`)
+    eq(isAllowedId_(allowed, 'classId', bad), false, `不正な入力 (classId): ${String(bad)}`)
+  }
+}
+
+// --- クライアントから渡された ID の照合（T58）: モック環境での振る舞い ---
+{
+  const MASTER_ID = 'master-ss'
+  const ROSTER_ID = 'roster-1'
+  const GROUP1_ID = 'group-1'
+  const CLASS1_ID = `${GROUP1_ID}:数学_田中`
+  const CLASS2_ID = `${GROUP1_ID}:英語_佐藤`
+  const OTHER_GROUP_ID = 'group-unknown'
+  const GROUP_ERR = '学年組が見つかりません。画面を開き直してください。'
+  const CLASS_ERR = 'クラスが見つかりません。画面を開き直してください。'
+
+  const makeMockSheet = (name, initialRows = []) => {
+    const grid = initialRows.map(r => [...r])
+    const notes = initialRows.map(r => r.map(() => ''))
+    let maxRows = Math.max(20, grid.length)
+    let maxCols = Math.max(10, ...grid.map(r => r.length))
+    const ensureCell = (r, c) => {
+      while (grid.length <= r) {
+        grid.push([])
+        notes.push([])
+      }
+      while (grid[r].length <= c) {
+        grid[r].push('')
+        notes[r].push('')
+      }
+      maxRows = Math.max(maxRows, grid.length)
+      maxCols = Math.max(maxCols, grid[r].length)
+    }
+    const sheet = {
+      name,
+      getName: () => sheet.name,
+      setName: n => { sheet.name = n },
+      getLastRow: () => grid.length,
+      getLastColumn: () => grid.reduce((m, r) => Math.max(m, r.length), 0),
+      getMaxRows: () => maxRows,
+      getMaxColumns: () => maxCols,
+      insertRowsAfter: (_, n) => { maxRows += n },
+      insertColumnsAfter: (_, n) => { maxCols += n },
+      setFrozenRows: () => {},
+      setFrozenColumns: () => {},
+      deleteRow: rowIndex => {
+        grid.splice(rowIndex - 1, 1)
+        notes.splice(rowIndex - 1, 1)
+      },
+      deleteColumn: colIndex => {
+        grid.forEach(r => r.splice(colIndex - 1, 1))
+        notes.forEach(r => r.splice(colIndex - 1, 1))
+      },
+      deleteColumns: (colIndex, numCols) => {
+        grid.forEach(r => r.splice(colIndex - 1, numCols))
+        notes.forEach(r => r.splice(colIndex - 1, numCols))
+      },
+      getDataRange: () => sheet.getRange(1, 1, Math.max(sheet.getLastRow(), 1), Math.max(sheet.getLastColumn(), 1)),
+      getRange: (r, c, nr = 1, nc = 1) => {
+        const range = {
+          getValues: () => Array.from({ length: nr }, (_, dr) =>
+            Array.from({ length: nc }, (_, dc) => (grid[r - 1 + dr] && grid[r - 1 + dr][c - 1 + dc] !== undefined ? grid[r - 1 + dr][c - 1 + dc] : '')),
+          ),
+          getValue: () => range.getValues()[0][0],
+          getNotes: () => Array.from({ length: nr }, (_, dr) =>
+            Array.from({ length: nc }, (_, dc) => (notes[r - 1 + dr] && notes[r - 1 + dr][c - 1 + dc] !== undefined ? notes[r - 1 + dr][c - 1 + dc] : '')),
+          ),
+          setValues: vals => {
+            vals.forEach((rowVals, dr) => {
+              rowVals.forEach((v, dc) => {
+                ensureCell(r - 1 + dr, c - 1 + dc)
+                grid[r - 1 + dr][c - 1 + dc] = v
+              })
+            })
+            return range
+          },
+          setValue: v => {
+            ensureCell(r - 1, c - 1)
+            grid[r - 1][c - 1] = v
+            return range
+          },
+          setNote: n => {
+            ensureCell(r - 1, c - 1)
+            notes[r - 1][c - 1] = n
+            return range
+          },
+          setNumberFormat: () => range,
+          setNumberFormats: () => range,
+          insertCheckboxes: () => range,
+        }
+        return range
+      },
+    }
+    return sheet
+  }
+
+  const makeMockSpreadsheet = (id, sheets = []) => {
+    const ss = {
+      id,
+      sheets: [...sheets],
+      getId: () => id,
+      getSheets: () => ss.sheets,
+      getSheetByName: name => ss.sheets.find(s => s.name === name) || null,
+      insertSheet: name => {
+        const s = makeMockSheet(name)
+        ss.sheets.push(s)
+        return s
+      },
+    }
+    return ss
+  }
+
+  const createGasEnv = ({
+    classRows = [['1-1', '数学', GROUP1_ID, '数学_田中', 0, '2026-12-01T00:00:00Z', '田中', '', '']],
+    groupLessonCols = [],
+    email = 'teacher@school.jp',
+    emailError = null,
+    cacheError = {},
+    initialCache = null,
+  } = {}) => {
+    const today = '2026-12-13'
+    const masterClassSheet = makeMockSheet('クラス一覧', [
+      ['学年組', '教科名', '組スプレッドシートID', 'タブ名', '表示順', '作成日時', '担当教員', '時間割', '授業日作成済み'],
+      ...classRows,
+    ])
+    const masterSettingsSheet = makeMockSheet('設定', [
+      ['学年', 'スプレッドシートID'],
+      ['1', ROSTER_ID],
+    ])
+    const masterSs = makeMockSpreadsheet(MASTER_ID, [masterClassSheet, masterSettingsSheet])
+
+    const roster11 = makeMockSheet('1-1', [[], [], ['番号', '', '氏名'], [1, '', 'あ'], [2, '', 'い']])
+    const roster12 = makeMockSheet('1-2', [[], [], ['番号', '', '氏名'], [1, '', 'う']])
+    const rosterSs = makeMockSpreadsheet(ROSTER_ID, [roster11, roster12])
+
+    const group1Header = [
+      ['日付', '', ...groupLessonCols.map(c => c.date)],
+      ['時限', '', ...groupLessonCols.map(c => c.period)],
+      ['科目', '', ...groupLessonCols.map(c => c.subject)],
+      ['クラスID', '', ...groupLessonCols.map(c => c.classId)],
+      ['状態', '', ...groupLessonCols.map(c => c.stateRaw)],
+      [1, 'あ', ...groupLessonCols.map(c => c.values[0] || '')],
+      [2, 'い', ...groupLessonCols.map(c => c.values[1] || '')],
+    ]
+    const group1Ss = makeMockSpreadsheet(GROUP1_ID, [makeMockSheet('出席簿', group1Header)])
+    const otherSs = makeMockSpreadsheet(OTHER_GROUP_ID, [makeMockSheet('出席簿', [['日付', ''], ['時限', ''], ['科目', ''], ['クラスID', ''], ['状態', ''], [1, '他']])])
+
+    const spreadsheets = new Map([
+      [MASTER_ID, masterSs],
+      [ROSTER_ID, rosterSs],
+      [GROUP1_ID, group1Ss],
+      [OTHER_GROUP_ID, otherSs],
+    ])
+    let createdSeq = 0
+    const props = { ATTENDANCE_SPREADSHEET_ID: MASTER_ID, ATTENDANCE_SS_IN_FOLDER: '1' }
+    const cacheStore = initialCache ? { ...initialCache } : {}
+
+    const stats = {
+      openByIdCalls: [],
+      cacheGetCalls: [],
+      cachePutCalls: [],
+      cacheRemoveCalls: [],
+      events: [],
+      warnLogs: [],
+      errorLogs: [],
+    }
+    const resetStats = () => {
+      stats.openByIdCalls.length = 0
+      stats.cacheGetCalls.length = 0
+      stats.cachePutCalls.length = 0
+      stats.cacheRemoveCalls.length = 0
+      stats.events.length = 0
+      stats.warnLogs.length = 0
+      stats.errorLogs.length = 0
+    }
+
+    const makeGlobals = () => ({
+      SpreadsheetApp: {
+        openById: id => {
+          stats.openByIdCalls.push(id)
+          stats.events.push(`openById:${id}`)
+          const ss = spreadsheets.get(id)
+          if (!ss) throw new Error('Spreadsheet not found: ' + id)
+          return ss
+        },
+        create: name => {
+          const id = `created-ss-${++createdSeq}`
+          const ss = makeMockSpreadsheet(id, [makeMockSheet('シート1')])
+          spreadsheets.set(id, ss)
+          return ss
+        },
+        flush: () => {
+          stats.events.push('flush')
+        },
+      },
+      DriveApp: {
+        getFileById: id => ({ id }),
+        getFolderById: id => ({ addFile: () => {} }),
+        getRootFolder: () => ({ removeFile: () => {} }),
+        createFolder: () => ({ getId: () => 'folder-1', addFile: () => {} }),
+      },
+      PropertiesService: {
+        getScriptProperties: () => ({
+          getProperty: k => (Object.prototype.hasOwnProperty.call(props, k) ? props[k] : null),
+          setProperty: (k, v) => { props[k] = String(v) },
+        }),
+      },
+      CacheService: {
+        getScriptCache: () => {
+          stats.events.push('getScriptCache')
+          if (cacheError.getScriptCache) throw new Error('cache service unavailable')
+          return {
+            get: k => {
+              stats.cacheGetCalls.push(k)
+              stats.events.push(`cache.get:${k}`)
+              if (cacheError.get) throw new Error('cache get failed')
+              return Object.prototype.hasOwnProperty.call(cacheStore, k) ? cacheStore[k] : null
+            },
+            put: (k, v, ttl) => {
+              stats.cachePutCalls.push({ key: k, value: v, ttl })
+              stats.events.push(`cache.put:${k}`)
+              if (cacheError.put) throw new Error('cache put failed')
+              cacheStore[k] = String(v)
+            },
+            remove: k => {
+              stats.cacheRemoveCalls.push(k)
+              stats.events.push(`cache.remove:${k}`)
+              if (cacheError.remove) throw new Error('cache remove failed')
+              delete cacheStore[k]
+            },
+          }
+        },
+      },
+      LockService: {
+        getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }),
+      },
+      Utilities: {
+        formatDate: (_date, _tz, fmt) => (fmt === 'yyyy-MM-dd' ? today : fmt === 'M' ? '12' : '2026'),
+      },
+      Session: {
+        getScriptTimeZone: () => 'Asia/Tokyo',
+        getActiveUser: () => ({
+          getEmail: () => {
+            if (emailError) throw emailError
+            return email
+          },
+        }),
+      },
+      console: {
+        warn: (...args) => stats.warnLogs.push(args.map(String).join(' ')),
+        error: (...args) => stats.errorLogs.push(args.map(String).join(' ')),
+        log: () => {},
+      },
+    })
+
+    // 1回の呼び出しごとに新しい vm コンテキストを作る（attendanceSs_ や groupSsCache_ を残さない）
+    const call = (fnName, ...args) => {
+      const ctx = makeGlobals()
+      ctx.__args = args
+      return vm.runInNewContext(`${src}\n;${fnName}(...__args)`, ctx)
+    }
+
+    const expectThrow = (fnName, args, expectedMsg, label) => {
+      let err = null
+      try {
+        call(fnName, ...args)
+      } catch (e) {
+        err = e
+      }
+      if (!err) throw new Error(`${label}: expected error, got success`)
+      if (err.message !== expectedMsg) throw new Error(`${label}: expected "${expectedMsg}", got "${err.message}"`)
+    }
+
+    return { call, expectThrow, stats, resetStats, cacheStore, masterClassSheet }
+  }
+
+  // 1. クラス一覧に無い groupSsId で openGroupSs_ / getBoardRow / getBoardGroup / saveBoardEdits / recordShr を呼ぶ
+  for (const fn of [
+    ['openGroupSs_', [OTHER_GROUP_ID]],
+    ['getBoardRow', [OTHER_GROUP_ID, {}]],
+    ['getBoardGroup', [OTHER_GROUP_ID]],
+    ['saveBoardEdits', [OTHER_GROUP_ID, []]],
+    ['recordShr', [OTHER_GROUP_ID, '2026-12-13']],
+  ]) {
+    const env = createGasEnv()
+    env.expectThrow(fn[0], fn[1], GROUP_ERR, `未登録 groupSsId: ${fn[0]}`)
+    eq(env.stats.openByIdCalls.includes(OTHER_GROUP_ID), false, `${fn[0]}: 渡された ID で openById されない`)
+    eq(env.stats.warnLogs.length, 1, `${fn[0]}: console.warn が1件出る`)
+    eq(
+      env.stats.warnLogs[0].includes('teacher@school.jp') &&
+      env.stats.warnLogs[0].includes('groupSsId') &&
+      env.stats.warnLogs[0].includes(OTHER_GROUP_ID),
+      true,
+      `${fn[0]}: console.warn にメール・種別・ID が含まれる`,
+    )
+  }
+
+  // 2. 正当な groupSsId だがクラス一覧に無い classId で各関数を呼ぶ
+  {
+    const badClassId = `${GROUP1_ID}:未登録クラス`
+    for (const fn of [
+      ['getClassSheet_', [badClassId]],
+      ['getAttendanceData', [badClassId]],
+      ['getStudents', [badClassId]],
+      ['saveAttendanceEdits', [badClassId, []]],
+      ['recordLesson', [badClassId, '2026-12-13', 1]],
+      ['setLessonCancelled', [badClassId, '2026-12-13', 1, true]],
+      ['deleteLesson', [badClassId, '2026-12-13', 1]],
+      ['updateLesson', [badClassId, '2026-12-13', 1, '2026-12-13', 2]],
+    ]) {
+      const env = createGasEnv()
+      env.expectThrow(fn[0], fn[1], CLASS_ERR, `未登録 classId: ${fn[0]}`)
+      eq(env.stats.openByIdCalls.includes(GROUP1_ID), false, `${fn[0]}: 渡された ID の組 SS で openById されない`)
+      eq(env.stats.warnLogs.length, 1, `${fn[0]}: console.warn が1件出る`)
+      eq(
+        env.stats.warnLogs[0].includes('teacher@school.jp') &&
+        env.stats.warnLogs[0].includes('classId') &&
+        env.stats.warnLogs[0].includes(badClassId),
+        true,
+        `${fn[0]}: console.warn にメール・種別・ID が含まれる`,
+      )
+    }
+  }
+
+  // 3. null / "" / "   " / 123 / {} / ['a:b'] / 前後空白付き正当 ID
+  {
+    for (const bad of [null, '', '   ', 123, {}, ['a:b']]) {
+      for (const [fn, expected] of [
+        ['openGroupSs_', GROUP_ERR],
+        ['getBoardRow', GROUP_ERR],
+        ['getClassSheet_', CLASS_ERR],
+        ['getAttendanceData', CLASS_ERR],
+      ]) {
+        const env = createGasEnv()
+        env.expectThrow(fn, [bad], expected, `不正型・空文字 (${fn}): ${JSON.stringify(bad)}`)
+        eq(env.stats.openByIdCalls, [], `${fn} (${JSON.stringify(bad)}): 司令塔も組 SS も開かない`)
+        eq(env.stats.cacheGetCalls, [], `${fn} (${JSON.stringify(bad)}): キャッシュも読まない`)
+      }
+    }
+    for (const [fn, arg, expected] of [
+      ['openGroupSs_', ` ${GROUP1_ID}`, GROUP_ERR],
+      ['openGroupSs_', `${GROUP1_ID} `, GROUP_ERR],
+      ['getClassSheet_', ` ${CLASS1_ID}`, CLASS_ERR],
+      ['getClassSheet_', `${CLASS1_ID} `, CLASS_ERR],
+    ]) {
+      const env = createGasEnv()
+      env.expectThrow(fn, [arg], expected, `前後空白付き正当 ID (${fn})`)
+      eq(env.stats.openByIdCalls.includes(GROUP1_ID), false, `前後空白付き (${fn}): 組 SS を開かない`)
+    }
+  }
+
+  // 4. listClasses() の後に getBoardRow を呼ぶ（キャッシュヒット時、および 1実行内で cache.put は1回まで）
+  {
+    const env = createGasEnv({
+      groupLessonCols: [{ date: '2026-12-13', period: 1, subject: '数学', classId: CLASS1_ID, stateRaw: '', values: ['○', '／'] }],
+    })
+    const classes = env.call('listClasses')
+    eq(classes.length, 1, 'listClasses がクラスを返す')
+    eq(env.stats.cachePutCalls.length, 1, 'listClasses でキャッシュが1回更新される')
+    eq(env.stats.cachePutCalls[0].ttl, 600, 'TTL は 600 秒')
+    // 同じ実行内で listClasses() を2回呼んでも cache.put は1回まで
+    env.resetStats()
+    env.call('(function(){ listClasses(); listClasses(); })')
+    eq(env.stats.cachePutCalls.length, 1, '同一実行内の複数回 listClasses でも cache.put は1回まで')
+
+    // 次の実行で getBoardRow を呼ぶ → 司令塔を読まずに組 SS を開ける
+    env.resetStats()
+    const row = env.call('getBoardRow', GROUP1_ID, { [CLASS1_ID]: '田中' })
+    eq(env.stats.openByIdCalls, [GROUP1_ID], 'キャッシュヒット時は司令塔を開かず組 SS だけ開く')
+    eq([row.enrolled, row.confirmed, row.absent], [2, 2, 1], 'getBoardRow が正常に集計を返す')
+  }
+
+  // 5. クラス一覧にあるがキャッシュに無い ID で getBoardRow を呼ぶ（新規作成直後など）
+  {
+    const env = createGasEnv({
+      initialCache: { allowedClassIds1: JSON.stringify(['other:tab']) },
+      groupLessonCols: [{ date: '2026-12-13', period: 1, subject: '数学', classId: CLASS1_ID, stateRaw: '', values: ['○', '○'] }],
+    })
+    const row = env.call('getBoardRow', GROUP1_ID, {})
+    eq(env.stats.openByIdCalls, [MASTER_ID, GROUP1_ID], 'キャッシュミス時は司令塔を1回読み直してから組 SS を開く')
+    eq(env.stats.cachePutCalls.length, 1, 'キャッシュが更新される')
+    eq(JSON.parse(env.cacheStore.allowedClassIds1), [CLASS1_ID], '新しい classId 一覧がキャッシュに入る')
+    eq(row.confirmed, 2, 'getBoardRow が正常に返る')
+  }
+
+  // 6. createClass（新規学年組 isNew: true と既存学年組 isNew: false の両方）
+  {
+    const env = createGasEnv()
+    // 既存学年組（1-1、isNew: false）
+    const added = env.call('createClass', '1-1', '英語', '佐藤')
+    eq(added.id, `${GROUP1_ID}:英語_佐藤`, '既存学年組 (isNew: false) でクラス作成できる')
+    const dataExisting = env.call('getAttendanceData', added.id)
+    eq(dataExisting.classId, added.id, '既存学年組で作成した直後にキャッシュミス再読込で開ける')
+
+    // 新規学年組（1-2、isNew: true）
+    const created = env.call('createClass', '1-2', '国語', '鈴木')
+    const newGroupSsId = created.id.slice(0, created.id.indexOf(':'))
+    eq(created.gradeClass, '1-2', '新規学年組 (isNew: true) でクラス作成できる')
+    const dataNew = env.call('getAttendanceData', created.id)
+    eq(dataNew.students.length, 1, '新規学年組で作成した直後に getAttendanceData が通る')
+    const boardNew = env.call('getBoardRow', newGroupSsId, {})
+    eq(boardNew.enrolled, 1, '新規学年組で作成した直後に getBoardRow が通る')
+  }
+
+  // 7. deleteClass でクラスを削除した直後に、その classId（および他にクラスが無い場合は groupSsId）でアクセスする
+  {
+    // 単一クラスのみ削除 → classId も groupSsId も拒否
+    const env = createGasEnv()
+    env.call('listClasses')
+    env.resetStats()
+    env.call('deleteClass', CLASS1_ID)
+    eq(env.stats.cacheRemoveCalls, ['allowedClassIds1'], 'deleteClass でキャッシュが破棄される')
+    eq(env.stats.events.indexOf('flush') < env.stats.events.indexOf('cache.remove:allowedClassIds1'), true, 'withLock_ の flush の後にキャッシュ破棄される')
+
+    env.resetStats()
+    env.expectThrow('getAttendanceData', [CLASS1_ID], CLASS_ERR, '削除した classId は拒否')
+    eq(env.stats.openByIdCalls.includes(GROUP1_ID), false, '削除した classId で組 SS を開かない')
+    env.resetStats()
+    env.expectThrow('getBoardRow', [GROUP1_ID, {}], GROUP_ERR, '他にクラスが無い groupSsId も拒否')
+    eq(env.stats.openByIdCalls.includes(GROUP1_ID), false, '削除した groupSsId で組 SS を開かない')
+  }
+  {
+    // 同じ学年組に別クラスが残っている場合は、削除した classId だけ拒否され、別クラスと groupSsId は通る
+    const env = createGasEnv({
+      classRows: [
+        ['1-1', '数学', GROUP1_ID, '数学_田中', 0, '2026-12-01T00:00:00Z', '田中', '', ''],
+        ['1-1', '英語', GROUP1_ID, '英語_佐藤', 1, '2026-12-01T00:00:00Z', '佐藤', '', ''],
+      ],
+    })
+    env.call('listClasses')
+    env.call('deleteClass', CLASS1_ID)
+    env.expectThrow('getAttendanceData', [CLASS1_ID], CLASS_ERR, '削除した classId だけ拒否')
+    eq(env.call('getAttendanceData', CLASS2_ID).classId, CLASS2_ID, '残っている classId は通る')
+    eq(env.call('getBoardRow', GROUP1_ID, {}).enrolled, 2, '残っているクラスがある groupSsId は通る')
+  }
+
+  // 8. CacheService.getScriptCache() / get / put / remove のいずれかが例外を投げる状態
+  for (const mode of ['getScriptCache', 'get', 'put', 'remove']) {
+    const env = createGasEnv({ cacheError: { [mode]: true } })
+    eq(env.call('listClasses').length, 1, `CacheService.${mode} 例外時も listClasses は動く`)
+    eq(env.call('getBoardRow', GROUP1_ID, {}).enrolled, 2, `CacheService.${mode} 例外時も正当な groupSsId は通る`)
+    eq(env.call('getAttendanceData', CLASS1_ID).classId, CLASS1_ID, `CacheService.${mode} 例外時も正当な classId は通る`)
+    env.resetStats()
+    env.expectThrow('getBoardRow', [OTHER_GROUP_ID, {}], GROUP_ERR, `CacheService.${mode} 例外時も未登録 groupSsId は拒否`)
+    eq(env.stats.openByIdCalls.includes(OTHER_GROUP_ID), false, `CacheService.${mode} 例外時も未登録 groupSsId で openById しない`)
+    env.expectThrow('getAttendanceData', [`${GROUP1_ID}:x`], CLASS_ERR, `CacheService.${mode} 例外時も未登録 classId は拒否`)
+    if (mode === 'remove') {
+      env.call('deleteClass', CLASS1_ID)
+      env.expectThrow('getAttendanceData', [CLASS1_ID], CLASS_ERR, 'CacheService.remove 例外時も deleteClass 後に削除済み ID は拒否')
+    }
+  }
+
+  // 9. Session.getActiveUser().getEmail() が例外を投げる状態で未登録 ID を渡す
+  {
+    const env = createGasEnv({ emailError: new Error('session denied') })
+    env.expectThrow('openGroupSs_', [OTHER_GROUP_ID], GROUP_ERR, 'メール取得例外時も拒否エラーになる')
+    eq(env.stats.warnLogs.length, 1, 'メール取得例外時も console.warn が落ちずに記録される')
+    eq(
+      env.stats.warnLogs[0].includes('email=,') &&
+      env.stats.warnLogs[0].includes('groupSsId') &&
+      env.stats.warnLogs[0].includes(OTHER_GROUP_ID),
+      true,
+      'メール部分は空として種別と渡された ID が記録される',
+    )
+  }
+
+  // 10. 正当な ID での通常操作（Board・出席簿の読み書き）が引き続き通る
+  {
+    const env = createGasEnv({
+      groupLessonCols: [
+        { date: '2026-12-13', period: 'SHR', subject: 'SHR', classId: 'SHR', stateRaw: '未記録', values: ['', ''] },
+        { date: '2026-12-13', period: 1, subject: '数学', classId: CLASS1_ID, stateRaw: '未記録', values: ['', ''] },
+      ],
+    })
+    eq(env.call('getBoardGroup', GROUP1_ID).students.length, 2, 'getBoardGroup が通る')
+    env.call('saveBoardEdits', GROUP1_ID, [{ number: 1, date: '2026-12-13', period: 0, status: 'absent', note: '連絡' }])
+    env.call('recordShr', GROUP1_ID, '2026-12-13')
+    eq(env.call('getStudents', CLASS1_ID).length, 2, 'getStudents が通る')
+    env.call('saveAttendanceEdits', CLASS1_ID, [{ number: 2, date: '2026-12-13', period: 1, status: 'late', note: '' }])
+    env.call('recordLesson', CLASS1_ID, '2026-12-13', 1)
+    env.call('setLessonCancelled', CLASS1_ID, '2026-12-13', 1, true)
+    env.call('setLessonCancelled', CLASS1_ID, '2026-12-13', 1, false)
+    env.call('updateLesson', CLASS1_ID, '2026-12-13', 1, '2026-12-14', 2)
+    env.call('deleteLesson', CLASS1_ID, '2026-12-14', 2)
+    eq(env.call('getAttendanceData', CLASS1_ID).lessons, [], '授業日の一連の操作が通り削除まで反映される')
+  }
 }
 
 console.log('groupSheet: OK')
