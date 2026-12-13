@@ -65,17 +65,13 @@ function readTeacherRows_(sheet) {
 function getMyTeacher() {
   const email = String(Session.getActiveUser().getEmail() || '').trim()
   if (!email) return { email: '', teacher: '' }
-  const ss = getAttendanceSs_()
-  let sheet = ss.getSheetByName(TEACHERS_SHEET)
-  if (!sheet) sheet = withLock_(() => getTeachersSheet_())
-  return { email, teacher: lookupTeacher_(readTeacherRows_(sheet), email) }
+  const sheet = getAttendanceSs_().getSheetByName(TEACHERS_SHEET) // 読むだけなのでタブは作らない（作るのは setMyTeacher）
+  return { email, teacher: sheet ? lookupTeacher_(readTeacherRows_(sheet), email) : '' }
 }
 
 // 開いた人の行の担当教員名と更新日時を書き換える（無ければ足す）。戻り値なし。
 function setMyTeacher(name) {
-  if (!String(name == null ? '' : name).trim()) throw new Error('担当教員名が空です。')
   const email = String(Session.getActiveUser().getEmail() || '').trim()
-  if (!email) throw new Error('メールアドレスが取得できません。')
   withLock_(() => {
     const sheet = getTeachersSheet_()
     const plan = planTeacherWrite_(readTeacherRows_(sheet), email, name)
