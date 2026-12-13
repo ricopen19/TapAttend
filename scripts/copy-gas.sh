@@ -11,6 +11,7 @@ if [ ! -t 0 ]; then
 fi
 
 cd "$(dirname "$0")/.."
+echo "=== TapAttend 用（貼り付け先が TapAttend の GAS エディタか確かめてから進める） ==="
 
 npm run build:gas
 
