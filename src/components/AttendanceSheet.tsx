@@ -104,14 +104,18 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark, initialP
       if (initialPeriod != null && !autoAppliedRef.current) {
         autoAppliedRef.current = true
         const targetKey = lessonKey({ date: ymdTokyo(new Date()), period: initialPeriod })
-        if (fetched.lessons.some(l => lessonKey(l) === targetKey)) {
+        const targetLesson = fetched.lessons.find(l => lessonKey(l) === targetKey)
+        if (!targetLesson) {
+          autoColRef.current = null
+          setUrlNotice(`今日の${initialPeriod}限の授業日はありません`)
+        } else if (targetLesson.state === 'cancelled') {
+          autoColRef.current = null
+          setUrlNotice(`今日の${initialPeriod}限は休講です`)
+        } else {
           autoColRef.current = targetKey
           setSelCol(targetKey)
           setIsLocked(false)
           setUrlNotice(null)
-        } else {
-          autoColRef.current = null
-          setUrlNotice(`今日の${initialPeriod}限の授業日はありません`)
         }
       }
     } catch (e) {
@@ -485,8 +489,16 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark, initialP
   return (
     <div className={`p-2 ${isLocked ? '' : 'pb-72'}`}>
       {urlNotice && (
-        <div role="status" className="mb-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
-          {urlNotice}
+        <div role="status" className="mb-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+          <span>{urlNotice}</span>
+          <button
+            type="button"
+            onClick={() => setUrlNotice(null)}
+            aria-label="閉じる"
+            className="shrink-0 px-1 text-base leading-none hover:opacity-70"
+          >
+            ×
+          </button>
         </div>
       )}
       <RemainingLessons timetable={cls.timetable} gradeClass={cls.gradeClass} className="block mb-1" />

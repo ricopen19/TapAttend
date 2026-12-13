@@ -23,7 +23,7 @@ type Screen =
   | { type: 'urlSettings'; initialClasses: SchoolClass[] | null }
 
 function App() {
-  const [screen, setScreen] = useState<Screen>({ type: 'booting' })
+  const [screen, setScreen] = useState<Screen>({ type: 'home' })
   const [urlNotice, setUrlNotice] = useState<string | null>(null)
   const [bootAttempt, setBootAttempt] = useState(0)
   const { isDark, toggle: toggleDark } = useDarkMode()
@@ -37,10 +37,8 @@ function App() {
       const params = await getUrlParams()
       if (!alive) return
       const parsed = parseOpenParams(params)
-      if (!parsed) {
-        setScreen({ type: 'home' })
-        return
-      }
+      if (!parsed) return
+      setScreen({ type: 'booting' })
       try {
         const classes = await api.listClasses()
         if (!alive) return
