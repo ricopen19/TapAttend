@@ -34,6 +34,38 @@ const isStaleLesson = (e: unknown) => e instanceof Error && (e.message.includes(
 
 const editKey = (e: AttendanceEdit) => `${e.number}-${lessonKey(e)}`
 
+// 出席簿の右の集計列。画面の表示・コピー・CSV に使う
+type Stats = ReturnType<typeof statsOf>
+interface SummaryCol { label: string; bg: string; value: (s: Stats) => number; unit?: string } // unit は画面と CSV だけに付け、コピーには付けない
+const SUMMARY_COLS: SummaryCol[] = [
+  { label: '出席', bg: 'bg-green-50 dark:bg-green-900/30', value: s => s.present },
+  { label: '欠席', bg: 'bg-red-50 dark:bg-red-900/30', value: s => s.absent },
+  { label: '欠課時数', bg: 'bg-red-50 dark:bg-red-900/30', value: absenceHours },
+  { label: '遅刻', bg: 'bg-yellow-50 dark:bg-yellow-900/30', value: s => s.late },
+  { label: '早退', bg: 'bg-yellow-50 dark:bg-yellow-900/30', value: s => s.earlyLeave },
+  { label: '公欠', bg: 'bg-purple-50 dark:bg-purple-900/30', value: s => s.official },
+  { label: '出停忌引時数', bg: 'bg-indigo-50 dark:bg-indigo-900/30', value: s => s.suspensionMourning },
+  { label: '出席率', bg: 'bg-blue-50 dark:bg-blue-900/30', value: s => s.rate, unit: '%' },
+]
+
+// GAS の iframe で Clipboard API が使えない場合に備え、textarea + execCommand に落とす
+const copyText = async (text: string) => {
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    ta.remove()
+    if (!ok) throw new Error('copy failed')
+  }
+}
+
 export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props) {
   const { schedule } = useSchedule()
   const [pickedPeriod, setPickedPeriod] = useState<string | null>(null) // 選んだ期間の key（学期は開始日、年度は「年度」）。覚えない（開くたびに今の学期）
@@ -62,6 +94,7 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
   const [adding, setAdding] = useState(false) // 「授業日追加」の処理中だけ。ボタンの文言用
   // 入力バー用の選択。列は lessonKey（日付＋時限）1つで持つ
   const [selCol, setSelCol] = useState<string | null>(null)
+  const [copiedCol, setCopiedCol] = useState<string | null>(null) // コピーした集計列の見出し（少しの間「コピー済」と出す）
   const [selRow, setSelRow] = useState<number | null>(null)
   useEffect(() => { setSelCol(null); setSelRow(null) }, [classId])
 
@@ -367,17 +400,27 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
 
   const notes = data ? collectNotes(data) : []
 
+  // 集計列。見出しを押すと、その列の値を出席番号順に1行1人でコピーする（見出しなし・出席率は % なし。成績表などに縦に貼る用）
+  const copySummaryCol = (c: SummaryCol) => {
+    if (!data) return
+    const text = data.students.map(s => c.value(getStudentStats(s.number))).join('\n')
+    copyText(text).then(() => {
+      setCopiedCol(c.label)
+      setTimeout(() => setCopiedCol(prev => (prev === c.label ? null : prev)), 1500)
+    }, () => alert('コピーできませんでした'))
+  }
+
   const exportCsv = () => {
     if (!data) return
     const BOM = '﻿'
-    const header = ['出席番号', '氏名', ...sortedLessons.map(l => lessonLabel(l) + (l.state === 'cancelled' ? '（休講）' : '')), '出席', '欠課時数', '遅刻', '早退', '公欠', '出停忌引時数', '出席率']
+    const header = ['出席番号', '氏名', ...sortedLessons.map(l => lessonLabel(l) + (l.state === 'cancelled' ? '（休講）' : '')), ...SUMMARY_COLS.map(c => c.label)]
     const rows = data.students.map(s => {
       const stats = getStudentStats(s.number)
       const statuses = sortedLessons.map(l => {
         const rec = data.records[lessonKey(l)]?.[s.number]
         return l.state !== 'cancelled' && rec?.status ? STATUS_CONFIG[rec.status].symbol : ''
       })
-      return [s.number, s.name, ...statuses, stats.present, absenceHours(stats), stats.late, stats.earlyLeave, stats.official, stats.suspensionMourning, `${stats.rate}%`]
+      return [s.number, s.name, ...statuses, ...SUMMARY_COLS.map(c => `${c.value(stats)}${c.unit ?? ''}`)]
     })
     const csv = [header, ...rows].map(csvLine).join('\n')
     const blob = new Blob([BOM + csv], { type: 'text/csv;charset=utf-8' })
@@ -525,11 +568,16 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                     </th>
                   )
                 })}
-                <th className="border-b border-r border-gray-400 dark:border-gray-600 px-1 py-2 text-center text-xs bg-green-50 dark:bg-green-900/30">出席</th>
-                <th className="border-b border-r border-gray-400 dark:border-gray-600 px-1 py-2 text-center text-xs bg-red-50 dark:bg-red-900/30">欠席</th>
-                <th className="border-b border-r border-gray-400 dark:border-gray-600 px-1 py-2 text-center text-xs bg-purple-50 dark:bg-purple-900/30">公欠</th>
-                <th className="border-b border-r border-gray-400 dark:border-gray-600 px-1 py-2 text-center text-xs bg-indigo-50 dark:bg-indigo-900/30">出停忌引時数</th>
-                <th className="border-b border-gray-400 dark:border-gray-600 px-1 py-2 text-center text-xs bg-blue-50 dark:bg-blue-900/30">出席率</th>
+                {SUMMARY_COLS.map((c, i) => (
+                  <th
+                    key={c.label}
+                    onClick={() => copySummaryCol(c)}
+                    title="押すとこの列をコピー"
+                    className={`border-b ${i < SUMMARY_COLS.length - 1 ? 'border-r' : ''} border-gray-400 dark:border-gray-600 px-1 py-2 text-center text-xs cursor-pointer active:opacity-60 ${c.bg}`}
+                  >
+                    {copiedCol === c.label ? 'コピー済' : c.label}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -580,21 +628,11 @@ export function AttendanceSheet({ classId, classNameLabel, cls, isDark }: Props)
                         </td>
                       )
                     })}
-                    <td className="border-b border-r border-gray-400 dark:border-gray-600 px-1 py-1 text-center text-xs bg-green-50 dark:bg-green-900/30 font-medium" style={zoneCSep}>
-                      {stats.present}
-                    </td>
-                    <td className="border-b border-r border-gray-400 dark:border-gray-600 px-1 py-1 text-center text-xs bg-red-50 dark:bg-red-900/30 font-medium" style={zoneCSep}>
-                      {stats.absent}
-                    </td>
-                    <td className="border-b border-r border-gray-400 dark:border-gray-600 px-1 py-1 text-center text-xs bg-purple-50 dark:bg-purple-900/30 font-medium" style={zoneCSep}>
-                      {stats.official}
-                    </td>
-                    <td className="border-b border-r border-gray-400 dark:border-gray-600 px-1 py-1 text-center text-xs bg-indigo-50 dark:bg-indigo-900/30 font-medium" style={zoneCSep}>
-                      {stats.suspensionMourning}
-                    </td>
-                    <td className="border-b border-gray-400 dark:border-gray-600 px-1 py-1 text-center text-xs bg-blue-50 dark:bg-blue-900/30 font-medium" style={zoneCSep}>
-                      {stats.rate}%
-                    </td>
+                    {SUMMARY_COLS.map((c, i) => (
+                      <td key={c.label} className={`border-b ${i < SUMMARY_COLS.length - 1 ? 'border-r' : ''} border-gray-400 dark:border-gray-600 px-1 py-1 text-center text-xs font-medium ${c.bg}`} style={zoneCSep}>
+                        {c.value(stats)}{c.unit}
+                      </td>
+                    ))}
                   </tr>
                 )
               })}
