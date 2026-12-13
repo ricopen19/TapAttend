@@ -223,7 +223,7 @@ export function ClassList({
             ) : (
               <input
                 type="text"
-                placeholder="担当教員名"
+                placeholder="担当教員名（Enter で確定）"
                 onKeyDown={e => {
                   if (isSubmitEnter(e)) {
                     const v = e.currentTarget.value.trim()
