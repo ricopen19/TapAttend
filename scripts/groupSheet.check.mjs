@@ -16,10 +16,10 @@ for (const order of [
   vm.runInNewContext(order.map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n'))
 }
 const src = ['Board.gs', 'Code.gs', 'Teachers.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
-const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_ } = vm.runInNewContext(
-  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_ })',
+const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, schoolDayOff_, boardDayStatus_, gradeNumber_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_ } = vm.runInNewContext(
+  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, schoolDayOff_, boardDayStatus_, gradeNumber_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_ })',
 )
-const { lessonsToCreate } = await import('../src/utils/remainingLessons.ts')
+const { lessonsToCreate, schoolDayOff } = await import('../src/utils/remainingLessons.ts')
 
 const eq = (actual, expected, label) => {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -97,18 +97,55 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   eq(make('月1,水3', 1, '2026-12-07', '2026-12-09', sched({ exams: oneDay })), [L('2026-12-09', 3)], '最終日が空の試験: 翌日以降は作る')
 }
 
-// GAS 側とクライアント側（remainingLessons.ts）で、同じ入力から同じ日付・時限の一覧になる
+// GAS 側とクライアント側（remainingLessons.ts）で、同じ入力から同じ日付・時限の一覧および登校日判定になる
 {
   const s = {
     exams: [{ name: '期末', start: '2026-12-14', end: '2026-12-16', grades: [1, 2] }, { name: '小', start: '2026-12-02', end: '2026-12-02', grades: [3] }],
-    closures: [{ name: '休', start: '2026-12-19', end: '2026-12-19' }, { name: '冬', start: '2026-12-24', end: '2027-01-07' }],
+    closures: [
+      { name: '休', start: '2026-12-19', end: '2026-12-19' },
+      { name: '家庭学習', start: '2026-12-11', end: '2026-12-11', grades: [3] },
+      { name: '冬', start: '2026-12-24', end: '2027-01-07', grades: [] },
+    ],
+    events: [
+      { name: '全校行事', start: '2026-12-08', end: '2026-12-08', grades: [] },
+      { name: '2年行事', start: '2026-12-10', end: '2026-12-10', grades: [2] },
+      { name: '日曜参観', start: '2026-12-13', end: '2026-12-13', grades: [2] },
+      { name: '臨休と重複', start: '2026-12-19', end: '2026-12-19', grades: [] },
+    ],
     holidays: [{ date: '2026-12-10', name: '祝' }, { date: '2026-12-23', name: '祝2' }],
     terms: [{ name: 'a', start: '2026-10-01', end: '2026-12-22' }, { name: 'b', start: '2026-12-23', end: '2027-03-20' }],
   }
   for (const tt of ['月1,水3', '月1,月2,火2,木4,金7,土1', '土1,日3', '', '水3,水3'])
     for (const grade of [1, 2, 3])
       for (const [from, to] of [['2026-11-30', '2027-01-10'], ['2026-12-07', '2026-12-07'], ['2026-12-12', '2026-12-26'], ['2026-12-08', '2026-12-07']])
-        eq(make(tt, grade, from, to, s), lessonsToCreate(tt, grade, from, to, s), `GAS とクライアントの一致 ${tt} ${grade}年 ${from}〜${to}`)
+        eq(make(tt, grade, from, to, s), lessonsToCreate(tt, grade, from, to, s), `GAS とクライアントの一致 (lessonsToCreate) ${tt} ${grade}年 ${from}〜${to}`)
+
+  // schoolDayOff と schoolDayOff_ の一致
+  for (const sc of [s, { ...s, terms: [] }])
+    for (const grade of [1, 2, 3, null])
+      for (const ymd of ['2026-09-30', '2026-12-07', '2026-12-08', '2026-12-10', '2026-12-11', '2026-12-13', '2026-12-14', '2026-12-19', '2026-12-23', '2026-12-24'])
+        eq(schoolDayOff_(ymd, grade, sc), schoolDayOff(ymd, grade, sc), `GAS とクライアントの一致 (schoolDayOff) ${ymd} ${grade}年`)
+
+  // boardDayStatus_ と gradeNumber_（T61）
+  eq([gradeNumber_('1-1'), gradeNumber_('10-2'), gradeNumber_('A組'), gradeNumber_('')], [1, 10, null, null], 'gradeNumber_')
+  eq(
+    boardDayStatus_('2026-12-10', [{ gradeClass: '1-1' }, { gradeClass: '2-1' }], s),
+    { allOff: null, byGrade: { '1年': { reason: 'holiday', label: '祝日 祝' }, '2年': null } },
+    'boardDayStatus_: 祝日に2年のみ行事',
+  )
+  eq(
+    boardDayStatus_('2026-12-11', [{ gradeClass: '1-1' }, { gradeClass: '2-1' }], {
+      ...s,
+      closures: [{ name: '休みA', start: '2026-12-11', end: '2026-12-11', grades: [1] }, { name: '休みB', start: '2026-12-11', end: '2026-12-11', grades: [2] }],
+    }),
+    { allOff: { reason: 'closure', label: '休みA・休みB' }, byGrade: { '1年': { reason: 'closure', label: '休みA' }, '2年': { reason: 'closure', label: '休みB' } } },
+    'boardDayStatus_: 全登録学年が別々の休業期間なら全校休業で「・」つなぎ',
+  )
+  eq(
+    boardDayStatus_('2026-12-11', [{ gradeClass: '1-1' }, { gradeClass: '2-1' }], { ...s, terms: [] }),
+    { allOff: { reason: 'noTerms', label: '学期が未登録' }, byGrade: { '1年': { reason: 'noTerms', label: '学期が未登録' }, '2年': { reason: 'noTerms', label: '学期が未登録' } } },
+    'boardDayStatus_: 学期タブ空',
+  )
 }
 // --- これまでの授業日を補う（T49）。2026-09-02 は水曜、09-07 は月曜 ---
 {
@@ -253,8 +290,8 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
     { groupSsId: 'g2', gradeClass: 12, teachers: { 'g2:a': 'x' } },
   ], '学年組を1行ずつ（数値の学年組でも落ちない）、担当教員をクラスIDで引く')
 
-  // SHR の列を作るか。TERMS の中の月曜（12/7）は作る。既にあれば作らない（1本だけ）。学期の外・祝日・休業期間・日曜は作らない。試験期間は作る
-  const create = (columns, today, over = {}) => shrToCreate_(columns, today, { closures: [], holidays: [], terms: TERMS, ...over })
+  // SHR の列を作るか。TERMS の中の月曜（12/7）は作る。既にあれば作らない（1本だけ）。学期の外・祝日・休業期間・日曜は作らない。試験期間・学校行事は作る
+  const create = (columns, today, over = {}, grade = null) => shrToCreate_(columns, today, { closures: [], events: [], holidays: [], terms: TERMS, ...over }, grade)
   eq(create([], D), true, 'SHR が無い日は作る')
   eq(create([shr(row5(''))], D), false, '同じ日に SHR が既にあれば作らない（2回呼んでも1本）')
   eq(create([{ ...shr([]), date: '2026-12-04' }], D), true, '別の日の SHR は数えない')
@@ -263,7 +300,14 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   eq(create([], D, { terms: [] }), false, '学期が未登録なら作らない')
   eq(create([], D, { holidays: [{ date: D, name: '祝' }] }), false, '祝日は作らない')
   eq(create([], D, { closures: [{ name: '休', start: D, end: D }] }), false, '休業期間は作らない')
+  eq(create([], D, { closures: [{ name: '家庭学習', start: D, end: D, grades: [3] }] }, 3), false, '3年のみ休業: 3年は SHR を作らない')
+  eq(create([], D, { closures: [{ name: '家庭学習', start: D, end: D, grades: [3] }] }, 1), true, '3年のみ休業: 1年は SHR を作る')
+  eq(create([], D, { closures: [{ name: '家庭学習', start: D, end: D, grades: [3] }] }, null), true, '3年のみ休業: その他(null)は SHR を作る')
+  eq(create([], D, { events: [{ name: '体育祭', start: D, end: D, grades: [] }] }, 1), true, '全学年行事: 登校日なので SHR を作る')
+  eq(create([], D, { holidays: [{ date: D, name: '祝' }], events: [{ name: '文化祭', start: D, end: D, grades: [2] }] }, 2), true, '祝日の2年行事: 2年は SHR を作る')
+  eq(create([], D, { holidays: [{ date: D, name: '祝' }], events: [{ name: '文化祭', start: D, end: D, grades: [2] }] }, 1), false, '祝日の2年行事: 1年は SHR を作らない')
   eq(create([], '2026-12-06'), false, '日曜は作らない')
+  eq(create([], '2026-12-06', { events: [{ name: '日曜参観', start: '2026-12-06', end: '2026-12-06', grades: [] }] }, 1), true, '日曜の全学年行事: SHR を作る')
   eq(create([], '2026-12-12'), true, '土曜は作る')
 
   // 出席簿の見出しの時限 `SHR` を 0 として読む。クラスの列と並んでも、classId で SHR とクラスを見分けられる
@@ -427,12 +471,15 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
   const createGasEnv = ({
     classRows = [['1-1', '数学', GROUP1_ID, '数学_田中', 0, '2026-12-01T00:00:00Z', '田中', '', '']],
     groupLessonCols = [],
+    extraMasterSheets = [],
     email = 'teacher@school.jp',
     emailError = null,
     cacheError = {},
     initialCache = null,
+    holidayError = null,
+    holidays = [],
+    today = '2026-12-13',
   } = {}) => {
-    const today = '2026-12-13'
     const masterClassSheet = makeMockSheet('クラス一覧', [
       ['学年組', '教科名', '組スプレッドシートID', 'タブ名', '表示順', '作成日時', '担当教員', '時間割', '授業日作成済み'],
       ...classRows,
@@ -441,7 +488,7 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
       ['学年', 'スプレッドシートID'],
       ['1', ROSTER_ID],
     ])
-    const masterSs = makeMockSpreadsheet(MASTER_ID, [masterClassSheet, masterSettingsSheet])
+    const masterSs = makeMockSpreadsheet(MASTER_ID, [masterClassSheet, masterSettingsSheet, ...extraMasterSheets])
 
     const roster11 = makeMockSheet('1-1', [[], [], ['番号', '', '氏名'], [1, '', 'あ'], [2, '', 'い']])
     const roster12 = makeMockSheet('1-2', [[], [], ['番号', '', '氏名'], [1, '', 'う']])
@@ -549,7 +596,16 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
         getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }),
       },
       Utilities: {
-        formatDate: (_date, _tz, fmt) => (fmt === 'yyyy-MM-dd' ? today : fmt === 'M' ? '12' : '2026'),
+        formatDate: (date, _tz, fmt) => {
+          if (fmt === 'M') return '12'
+          if (fmt !== 'yyyy-MM-dd') return '2026'
+          if (typeof date === 'string') return date
+          if (Object.prototype.toString.call(date) === '[object Date]') {
+            if (Math.abs(date.getTime() - Date.now()) < 60000) return today
+            return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+          }
+          return today
+        },
       },
       Session: {
         getScriptTimeZone: () => 'Asia/Tokyo',
@@ -559,6 +615,19 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
             return email
           },
         }),
+      },
+      CalendarApp: {
+        getCalendarById: () => {
+          if (holidayError) throw holidayError
+          return {
+            getEvents: () => holidays.map(h => ({
+              getDescription: () => '祝日',
+              getAllDayStartDate: () => h.date,
+              getTitle: () => h.name,
+            })),
+          }
+        },
+        subscribeToCalendar: () => ({ getEvents: () => [] }),
       },
       console: {
         warn: (...args) => stats.warnLogs.push(args.map(String).join(' ')),
@@ -585,7 +654,7 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
       if (err.message !== expectedMsg) throw new Error(`${label}: expected "${expectedMsg}", got "${err.message}"`)
     }
 
-    return { call, expectThrow, stats, resetStats, cacheStore, masterClassSheet }
+    return { call, expectThrow, stats, resetStats, cacheStore, masterClassSheet, masterSs }
   }
 
   // 1. クラス一覧に無い groupSsId で openGroupSs_ / getBoardRow / getBoardGroup / saveBoardEdits / recordShr を呼ぶ
@@ -797,6 +866,89 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
     env.call('updateLesson', CLASS1_ID, '2026-12-13', 1, '2026-12-14', 2)
     env.call('deleteLesson', CLASS1_ID, '2026-12-14', 2)
     eq(env.call('getAttendanceData', CLASS1_ID).lessons, [], '授業日の一連の操作が通り削除まで反映される')
+  }
+
+  // --- T61: 行事・学年別休業の読み取り、getBoardInit、getBoardGroup の SHR 判定 ---
+  {
+    // 1. readEvents_: 終了日が空・開始日より前 → 開始日だけの1日、全未チェック → []
+    const eventSheet = makeMockSheet('行事', [
+      ['名称', '開始日', '終了日', '1年', '2年', '3年'],
+      ['体育祭', '2026-12-07', '', false, false, false],
+      ['終了前', '2026-12-08', '2026-12-07', true, false, true],
+      ['修学旅行', '2026-12-09', '2026-12-11', false, true, false],
+    ])
+    // 既存互換の「休業期間」タブ（1年/2年/3年列がまだない3列構成）
+    const closureSheet = makeMockSheet('休業期間', [
+      ['名称', '開始日', '終了日'],
+      ['全校休', '2026-12-14', '2026-12-15'],
+      ['片方だけ', '2026-12-16', ''],
+    ])
+    const termSheet = makeMockSheet('学期', [
+      ['名称', '開始日', '終了日'],
+      ['2学期', '2026-09-01', '2026-12-25'],
+    ])
+    const env = createGasEnv({ extraMasterSheets: [eventSheet, closureSheet, termSheet], today: '2026-12-07' })
+    eq(env.call('readEvents_'), [
+      { name: '体育祭', start: '2026-12-07', end: '2026-12-07', grades: [] },
+      { name: '終了前', start: '2026-12-08', end: '2026-12-08', grades: [1, 3] },
+      { name: '修学旅行', start: '2026-12-09', end: '2026-12-11', grades: [2] },
+    ], 'readEvents_: 終了日が空・開始日より前は1日扱い、未チェックは []')
+    eq(env.call('readClosures_'), [
+      { name: '全校休', start: '2026-12-14', end: '2026-12-15', grades: [] },
+    ], 'readClosures_: 既存3列タブは全学年共通扱い、終了日空は読み飛ばし')
+    eq(closureSheet.getRange(1, 1, 1, 6).getValues()[0], ['名称', '開始日', '終了日', '1年', '2年', '3年'], 'readClosures_: 既存タブの見出しを補完')
+  }
+
+  // 2. readEvents_: 「行事」タブが無い場合に自動作成される
+  {
+    const env = createGasEnv({ today: '2026-12-07' })
+    eq(env.call('readEvents_'), [], 'readEvents_: タブが無くても空配列で返す')
+    const created = env.masterSs.getSheetByName('行事')
+    eq(created !== null, true, 'readEvents_: 「行事」タブが自動作成される')
+    eq(created.getRange(1, 1, 1, 6).getValues()[0], ['名称', '開始日', '終了日', '1年', '2年', '3年'], 'readEvents_: 自動作成した見出し')
+  }
+
+  // 3. getBoardInit: 祝日カレンダー失敗時は祝日なし扱い、予定タブ読込失敗時は全学年登校日扱い
+  {
+    const termSheet = makeMockSheet('学期', [['名称', '開始日', '終了日'], ['2学期', '2026-09-01', '2026-12-25']])
+    const closureSheet = makeMockSheet('休業期間', [['名称', '開始日', '終了日', '1年', '2年', '3年'], ['1年休', '2026-12-07', '2026-12-07', true, false, false]])
+    const env = createGasEnv({
+      extraMasterSheets: [termSheet, closureSheet],
+      holidayError: new Error('calendar down'),
+      today: '2026-12-07',
+    })
+    const init = env.call('getBoardInit')
+    eq(init.dayStatus, { allOff: { reason: 'closure', label: '1年休' }, byGrade: { '1年': { reason: 'closure', label: '1年休' } } }, 'getBoardInit: 祝日失敗時は祝日なしとして他の予定を適用')
+    eq(env.stats.errorLogs.length, 1, 'getBoardInit: 祝日失敗をログ出力')
+  }
+  {
+    const badTermSheet = makeMockSheet('学期', [['名称', '開始日', '終了日'], ['2学期', '2026-09-01', '2026-12-25']])
+    badTermSheet.getRange = () => { throw new Error('sheet read error') }
+    const env = createGasEnv({ extraMasterSheets: [badTermSheet], today: '2026-12-07' })
+    const init = env.call('getBoardInit')
+    eq(init.dayStatus, { allOff: null, byGrade: { '1年': null } }, 'getBoardInit: 予定タブ失敗時は全学年登校日扱い')
+    eq(env.stats.errorLogs.length, 1, 'getBoardInit: 予定タブ失敗をログ出力')
+  }
+
+  // 4. getBoardGroup: 非登校の学年（1年のみ休業）は SHR 列を自動作成しない
+  {
+    const termSheet = makeMockSheet('学期', [['名称', '開始日', '終了日'], ['2学期', '2026-09-01', '2026-12-25']])
+    const closureSheet = makeMockSheet('休業期間', [['名称', '開始日', '終了日', '1年', '2年', '3年'], ['家庭学習', '2026-12-07', '2026-12-07', true, false, false]])
+    const env = createGasEnv({ extraMasterSheets: [termSheet, closureSheet], today: '2026-12-07' })
+    const bg = env.call('getBoardGroup', GROUP1_ID)
+    eq(bg.columns.some(c => c.shr), false, 'getBoardGroup: 非登校学年は SHR 列を作らない')
+  }
+  // 5. getBoardGroup: 祝日に1年のみ行事がある場合は SHR 列を自動作成する
+  {
+    const termSheet = makeMockSheet('学期', [['名称', '開始日', '終了日'], ['2学期', '2026-09-01', '2026-12-25']])
+    const eventSheet = makeMockSheet('行事', [['名称', '開始日', '終了日', '1年', '2年', '3年'], ['文化祭', '2026-12-07', '', true, false, false]])
+    const env = createGasEnv({
+      extraMasterSheets: [termSheet, eventSheet],
+      holidays: [{ date: '2026-12-07', name: '祝日' }],
+      today: '2026-12-07',
+    })
+    const bg = env.call('getBoardGroup', GROUP1_ID)
+    eq(bg.columns.some(c => c.shr), true, 'getBoardGroup: 祝日に自学年行事があれば SHR 列を作る')
   }
 }
 

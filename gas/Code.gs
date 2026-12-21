@@ -8,8 +8,10 @@
 //   改名済み（コードはIDで開くのでファイル名には依存しない）。ATTENDANCE_FOLDER_NAME のフォルダとは別物。
 //   - 「クラス一覧」タブ: 学年組, 教科名, 組スプレッドシートID, タブ名, 表示順, 作成日時, 担当教員, 時間割（`月1,水3` 形式）,
 //     授業日作成済み（`yyyy-MM-dd`。授業日を自動作成した最後の日。T41b）
-//   - 「試験」タブ: 名称, 初日, 1年, 2年, 3年（チェックボックス）, 最終日（空なら初日だけ）。「休業期間」タブ: 名称, 開始日, 終了日。
-//     「学期」タブ: 名称, 開始日, 終了日。管理者が直接書く（T39, T41b）
+//   - 「試験」タブ: 名称, 初日, 1年, 2年, 3年（チェックボックス）, 最終日（空なら初日だけ）。
+//     「休業期間」タブ: 名称, 開始日, 終了日, 1年, 2年, 3年（全未チェック＝全学年共通）。
+//     「行事」タブ: 名称, 開始日, 終了日, 1年, 2年, 3年（全未チェック＝全学年対象）。
+//     「学期」タブ: 名称, 開始日, 終了日。管理者が直接書く（T39, T41b, T61）
 //   - 「設定」タブ: 学年, スプレッドシートID（名簿マスタの参照先。年度更新時はここを書き換える）
 // - 組ごとの出欠データ（`${年度}_${学年組}_出欠席データ`、ATTENDANCE_FOLDER_NAME フォルダ配下に自動作成）:
 //   「出席簿」タブ1枚が学年組出席簿（出欠データの正本）。見出し5行（日付 / 時限 / 科目 / クラスID / 状態）、
@@ -30,6 +32,7 @@ const CLASS_LIST_SHEET = 'クラス一覧'
 const SETTINGS_SHEET = '設定'
 const EXAM_SHEET = '試験'
 const CLOSURE_SHEET = '休業期間'
+const EVENT_SHEET = '行事'
 const TERM_SHEET = '学期'
 const HOLIDAY_CALENDAR_ID = 'ja.japanese#holiday@group.v.calendar.google.com'
 const ATTENDANCE_FOLDER_NAME = 'TapAttend出欠データ'
@@ -115,11 +118,17 @@ function lessonState_(raw) {
   return raw === STATE_UNRECORDED ? 'unrecorded' : raw === STATE_CANCELLED || raw === STATE_CANCELLED_UNRECORDED ? 'cancelled' : 'recorded'
 }
 
-// 授業日の自動作成（T41b）。from〜to（両端を含む）に作る授業日 [{ date, period }]。
+// 対象学年の一致規則（T61）。grades が空配列または未定義なら全学年対象（grade === null にも適用）。
+function matchesGrade_(grades, grade) {
+  if (!grades || grades.length === 0) return true
+  return grade !== null && grades.includes(grade)
+}
+
+// 授業日の自動作成（T41b, T61）。from〜to（両端を含む）に作る授業日 [{ date, period }]。
 // 残り授業回数（src/utils/remainingLessons.ts の lessonsToCreate）と同じ規則。変えたら両方そろえる
 // （scripts/groupSheet.check.mjs が同じ入力で突き合わせる）。
-// 作らない日: 日曜、時間割にない曜日、学期の外（学期が空なら全部）、その学年が対象の試験の初日〜最終日、休業期間、祝日。
-// schedule: { exams: [{ start, end, grades }], closures: [{ start, end }], holidays: [{ date }], terms: [{ start, end }] }
+// 作らない日: 日曜、時間割にない曜日、学期の外（学期が空なら全部）、その学年が対象の試験の初日〜最終日、対象学年の休業期間、対象学年の学校行事、祝日。
+// schedule: { exams: [{ start, end, grades }], closures: [{ start, end, grades? }], events?: [{ start, end, grades? }], holidays: [{ date }], terms: [{ start, end }] }
 function lessonsToCreate_(timetable, grade, from, to, schedule) {
   const slots = [...new Set(String(timetable || '').split(',').map(x => x.trim()).filter(x => /^[月火水木金土][1-7]$/.test(x)))]
   const parse = ymd => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))
@@ -133,7 +142,8 @@ function lessonsToCreate_(timetable, grade, from, to, schedule) {
     const ymd = new Date(t).toISOString().slice(0, 10)
     if (!schedule.terms.some(r => inRange(ymd, r))) continue
     if (schedule.exams.some(e => e.grades.includes(grade) && inRange(ymd, e))) continue
-    if (schedule.closures.some(r => inRange(ymd, r))) continue
+    if (schedule.closures.some(r => matchesGrade_(r.grades, grade) && inRange(ymd, r))) continue
+    if ((schedule.events || []).some(e => matchesGrade_(e.grades, grade) && inRange(ymd, e))) continue
     if (schedule.holidays.some(h => h.date === ymd)) continue
     periods.forEach(period => out.push({ date: ymd, period }))
   }
@@ -628,6 +638,7 @@ function getSchedule() {
   return {
     exams: readExams_(),
     closures: readClosures_(),
+    events: readEvents_(),
     holidays: getHolidays_(),
     terms: readTerms_(),
   }
@@ -696,13 +707,31 @@ function readTerms_() {
 }
 
 function readClosures_() {
-  return readAdminSheet_(CLOSURE_SHEET, ['名称', '開始日', '終了日'],
-    sheet => sheet.getRange(2, 2, 100, 2).setNumberFormat('yyyy-mm-dd'),
+  return readAdminSheet_(CLOSURE_SHEET, ['名称', '開始日', '終了日', '1年', '2年', '3年'],
+    sheet => {
+      sheet.getRange(2, 2, 100, 2).setNumberFormat('yyyy-mm-dd')
+      sheet.getRange(2, 4, 100, 3).insertCheckboxes()
+    },
     row => {
       const start = toYmd_(row[1])
       const end = toYmd_(row[2])
       if (!start || !end || end < start) return null
-      return { name: String(row[0]), start, end }
+      return { name: String(row[0]), start, end, grades: [1, 2, 3].filter(g => row[2 + g] === true) }
+    })
+}
+
+function readEvents_() {
+  return readAdminSheet_(EVENT_SHEET, ['名称', '開始日', '終了日', '1年', '2年', '3年'],
+    sheet => {
+      sheet.getRange(2, 2, 100, 2).setNumberFormat('yyyy-mm-dd')
+      sheet.getRange(2, 4, 100, 3).insertCheckboxes()
+    },
+    row => {
+      const start = toYmd_(row[1])
+      if (!start) return null
+      // 終了日が空・日付でない・開始日より前なら開始日だけの1日の行事とみなす（readExams_ と同じ）
+      const end = row[2] === '' ? null : toYmd_(row[2])
+      return { name: String(row[0]), start, end: end && end >= start ? end : start, grades: [1, 2, 3].filter(g => row[2 + g] === true) }
     })
 }
 
@@ -901,7 +930,7 @@ function createDueLessons_(id, today) {
   if (terms.length === 0) return
   const from = info.lessonsCreatedThrough ? addDays_(info.lessonsCreatedThrough, 1) : today // 初めて開くクラスは今日の分だけ
   if (from <= today) {
-    const schedule = { exams: readExams_(), closures: readClosures_(), holidays: holidaysBetween_(from, today), terms }
+    const schedule = { exams: readExams_(), closures: readClosures_(), events: readEvents_(), holidays: holidaysBetween_(from, today), terms }
     const due = lessonsToCreate_(info.timetable, Number(gradeOf_(info.gradeClass)), from, today, schedule)
     const sheet = getClassSheet_(id)
     const { columns, bodyRows } = readGroupSheet_(sheet, false)
@@ -953,7 +982,7 @@ function backfillCandidates_(id) {
   const range = backfillRange_(terms, todayTokyo_())
   let candidates = []
   if (range && hasTimetable_(info)) {
-    const schedule = { exams: readExams_(), closures: readClosures_(), holidays: holidaysBetween_(range.from, range.to), terms }
+    const schedule = { exams: readExams_(), closures: readClosures_(), events: readEvents_(), holidays: holidaysBetween_(range.from, range.to), terms }
     candidates = lessonsToCreate_(info.timetable, Number(gradeOf_(info.gradeClass)), range.from, range.to, schedule)
   }
   return { info, terms, range, candidates }

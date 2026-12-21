@@ -6,16 +6,64 @@
 // ⚠️ トップレベルでは Code.gs の定数・関数を読まない（GAS はファイルを名前順に実行するので、Board.gs が先に動く）。使うのは関数の中だけ。
 // scripts/groupSheet.check.mjs が Board.gs を先に読んで、この誤りを見つける。
 
-// 平日と土曜を毎日1コマある時間割とみなす。SHR を作る日の判定を lessonsToCreate_ に任せるため（試験期間は作るので exams は空にする）
-const SHR_TIMETABLE = '月1,火1,水1,木1,金1,土1'
-
 // --- 純粋関数（GAS の API を呼ばない。scripts/groupSheet.check.mjs が Code.gs と一緒に読んで検査する） ---
 
-// 今日（today）の SHR の列を作るか。その日の SHR が既にあれば作らない。学期の外・祝日・休業期間・日曜は作らない（試験期間は作る）。
-// columns: readGroupSheet_ の列。schedule: { closures, holidays, terms }
-function shrToCreate_(columns, today, schedule) {
+// 学年組の先頭の数字を学年番号として返す（1-1 → 1）。数字で始まらない名前は null（全学年共通の予定だけ適用）。
+function gradeNumber_(gradeClass) {
+  const m = /^\d+/.exec(String(gradeClass).trim())
+  return m ? Number(m[0]) : null
+}
+
+// 学年組のラベル（1-1 → '1年'、数字で始まらない名前は 'その他'）。src/utils/boardRow.ts の gradeOf と同じ規則
+function gradeLabelOf_(gradeClass) {
+  const g = gradeNumber_(gradeClass)
+  return g === null ? 'その他' : `${g}年`
+}
+
+// 登校日判定（T61）。src/utils/remainingLessons.ts の schoolDayOff と同じ規則。変えたら両方そろえる
+// （scripts/groupSheet.check.mjs が同じ入力で突き合わせる）。
+// 登校日なら null、非登校なら { reason, label }。学校行事は日曜・祝日より優先して登校日扱いとする。
+function schoolDayOff_(ymd, grade, schedule) {
+  const terms = schedule.terms || []
+  if (terms.length === 0) return { reason: 'noTerms', label: '学期が未登録' }
+  if (!terms.some(t => t.start <= ymd && ymd <= t.end)) return { reason: 'outOfTerm', label: '学期の外' }
+  const closure = (schedule.closures || []).find(c => matchesGrade_(c.grades, grade) && c.start <= ymd && ymd <= c.end)
+  if (closure) return { reason: 'closure', label: closure.name }
+  if ((schedule.events || []).some(e => matchesGrade_(e.grades, grade) && e.start <= ymd && ymd <= e.end)) return null
+  const dow = new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))).getUTCDay()
+  if (dow === 0) return { reason: 'sunday', label: '日曜日' }
+  const holiday = (schedule.holidays || []).find(h => h.date === ymd)
+  if (holiday) return { reason: 'holiday', label: '祝日 ' + holiday.name }
+  return null
+}
+
+// 全校・学年別の休業判定（T61）。groups の全学年が非登校なら allOff にまとめた理由を入れる。
+function boardDayStatus_(today, groups, schedule) {
+  const labels = [...new Set(groups.map(g => gradeLabelOf_(g.gradeClass)))]
+  const byGrade = {}
+  if (labels.length === 0) {
+    return { allOff: schoolDayOff_(today, null, schedule), byGrade }
+  }
+  labels.forEach(label => {
+    byGrade[label] = schoolDayOff_(today, gradeNumber_(label), schedule)
+  })
+  const offs = labels.map(label => byGrade[label])
+  if (offs.every(o => o !== null)) {
+    if (offs.some(o => o.reason === 'noTerms')) {
+      return { allOff: { reason: 'noTerms', label: '学期が未登録' }, byGrade }
+    }
+    const uniqueLabels = [...new Set(offs.map(o => o.label))]
+    const reason = offs.every(o => o.reason === offs[0].reason) ? offs[0].reason : 'closure'
+    return { allOff: { reason, label: uniqueLabels.join('・') }, byGrade }
+  }
+  return { allOff: null, byGrade }
+}
+
+// 今日（today）の SHR の列を作るか。その日の SHR が既にあれば作らない。非登校日は作らない（試験期間・学校行事は作る）。
+// columns: readGroupSheet_ の列。schedule: { closures, events?, holidays, terms }。grade は学年番号か null（省略時は null）
+function shrToCreate_(columns, today, schedule, grade) {
   if (columns.some(c => c.classId === SHR_LABEL && c.date === today)) return false
-  return lessonsToCreate_(SHR_TIMETABLE, 0, today, today, { ...schedule, exams: [] }).length > 0
+  return schoolDayOff_(today, grade === undefined ? null : grade, schedule) === null
 }
 
 // 今日の列の列番号を、隣り合うものごとの組にする（今日の列は離れていることがある）。dates は FIRST_LESSON_COL 列目からの見出しの日付
@@ -92,25 +140,29 @@ function readTodaySheet_(sheet, today) {
 
 const hasNote_ = note => String(note || '').trim() !== ''
 
-// 全校の表の行の元になる、学年組の一覧。クラス一覧だけを読んで返す（学年組スプレッドシートも予定も読まないので、名前の行がすぐ出せる）。
-// 行の中身はクライアントが getBoardRow で学年組ごとに読む
-function getBoardGroups() {
-  return boardGroups_(listClasses())
-}
-
-// 今日が SHR のある日か（shrToCreate_ と同じ判定）。予定（休業期間・祝日・学期）を読むので getBoardGroups とは別に呼ぶ。
-// 予定が読めなくても全校の表は開けるよう、読めなければ false（SHR の欄だけ出さない）
-function getShrDay() {
+// 今日の出欠の初回取得（T61）。学年組の一覧と、今日の登校日判定（全校休業理由・学年別休業理由）を1往復で返す。
+// 祝日カレンダーの取得失敗は「祝日なし」、予定タブの取得失敗は「全学年登校日扱い」に倒し、表が開けるようにする。
+function getBoardInit() {
+  const groups = boardGroups_(listClasses())
   const today = todayTokyo_()
   try {
-    return shrToCreate_([], today, { closures: readClosures_(), holidays: holidaysBetween_(today, today), terms: readTerms_() })
+    let holidays = []
+    try {
+      holidays = holidaysBetween_(today, today)
+    } catch (e) {
+      console.error('祝日の取得に失敗しました（祝日なしとして扱います）: ' + e)
+    }
+    const schedule = { closures: readClosures_(), events: readEvents_(), holidays, terms: readTerms_() }
+    return { groups, dayStatus: boardDayStatus_(today, groups, schedule) }
   } catch (e) {
-    console.error('今日が SHR のある日か判定できませんでした（false として返します）: ' + e)
-    return false
+    console.error('予定の取得に失敗しました（全学年登校日として扱います）: ' + e)
+    const byGrade = {}
+    groups.forEach(g => { byGrade[gradeLabelOf_(g.gradeClass)] = null })
+    return { groups, dayStatus: { allOff: null, byGrade } }
   }
 }
 
-// 全校の表の1行。teachers は getBoardGroups が返したその学年組の担当教員。
+// 全校の表の1行。teachers は getBoardInit が返したその学年組の担当教員。
 // hasShr は今日の SHR の列があるか（無くて今日が SHR のある日なら、クライアントが未記録に SHR を足す）
 function getBoardRow(groupSsId, teachers) {
   try {
@@ -126,14 +178,14 @@ function getBoardRow(groupSsId, teachers) {
 // 今日の SHR の列が無ければ、未記録で作る。読んだ今日の分（readTodaySheet_）を返す。
 // 先にロックの外で SHR があるか見て、作る必要があるときだけ予定を読んでロックを取り、ロックの中でもう一度確かめる（getAttendanceData と同じ）。
 // 失敗しても学年組の画面は開けるようにする。
-function ensureTodayShr_(sheet, today) {
+function ensureTodayShr_(sheet, today, grade) {
   const first = readTodaySheet_(sheet, today)
   if (first.columns.some(c => c.classId === SHR_LABEL && c.date === today)) return first
   try {
-    const schedule = { closures: readClosures_(), holidays: holidaysBetween_(today, today), terms: readTerms_() }
+    const schedule = { closures: readClosures_(), events: readEvents_(), holidays: holidaysBetween_(today, today), terms: readTerms_() }
     return withLock_(() => {
       let read = readTodaySheet_(sheet, today)
-      if (shrToCreate_(read.columns, today, schedule)) {
+      if (shrToCreate_(read.columns, today, schedule, grade)) {
         appendUnrecordedLessons_(sheet, read.bodyRows, { subject: SHR_LABEL, id: SHR_LABEL }, [{ date: today, period: SHR_LABEL }])
         read = readTodaySheet_(sheet, today)
       }
@@ -149,9 +201,10 @@ function ensureTodayShr_(sheet, today) {
 // 今日の全教科・SHR の備考（時限順・番号順）を返す。
 function getBoardGroup(groupSsId) {
   const today = todayTokyo_()
-  const { students, columns } = ensureTodayShr_(getGroupSheet_(groupSsId), today)
   const group = boardGroups_(listClasses()).find(g => g.groupSsId === groupSsId)
   const teachers = group ? group.teachers : {}
+  const grade = group ? gradeNumber_(group.gradeClass) : null
+  const { students, columns } = ensureTodayShr_(getGroupSheet_(groupSsId), today, grade)
   const todays = columns.sort(byPeriod_)
   const notes = todays
     .flatMap(c => students.filter(s => hasNote_(c.notes[s.index])).map(s => ({ col: c.col, period: c.period, subject: c.subject, number: s.number, name: s.name, note: c.notes[s.index] })))

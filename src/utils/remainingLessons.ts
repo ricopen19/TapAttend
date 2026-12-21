@@ -5,14 +5,18 @@ export const DAYS = ['月', '火', '水', '木', '金', '土'] as const
 export const PERIODS = [1, 2, 3, 4, 5, 6, 7] as const
 
 export interface Exam { name: string; start: string; end: string; grades: number[] } // end は初日と同じなら1日の試験
-export interface Closure { name: string; start: string; end: string }
+export interface Closure { name: string; start: string; end: string; grades?: number[] } // grades が空または未定義なら全学年共通
+export interface SchoolEvent { name: string; start: string; end: string; grades?: number[] } // grades が空または未定義なら全学年対象
 export interface Holiday { date: string; name: string }
 export interface Term { name: string; start: string; end: string }
-export interface Schedule { exams: Exam[]; closures: Closure[]; holidays: Holiday[]; terms: Term[] }
+export interface Schedule { exams: Exam[]; closures: Closure[]; events?: SchoolEvent[]; holidays: Holiday[]; terms: Term[] }
 
-// 数えた授業日（日付＋時限）と、時間割上は授業があるのに数えなかった日（祝日は1日、休業期間は1期間で1件）。
+export type SchoolDayOffReason = 'noTerms' | 'outOfTerm' | 'closure' | 'sunday' | 'holiday'
+export interface SchoolDayOff { reason: SchoolDayOffReason; label: string }
+
+// 数えた授業日（日付＋時限）と、時間割上は授業があるのに数えなかった日（祝日は1日、休業期間・学校行事は1期間で1件）。
 export interface CountedLesson { date: string; period: number }
-export interface SkippedDay { reason: 'holiday' | 'closure'; start: string; end: string; name: string }
+export interface SkippedDay { reason: 'holiday' | 'closure' | 'event'; start: string; end: string; name: string }
 
 export type RemainingLessons =
   | { kind: 'unset' }
@@ -28,19 +32,46 @@ export function parseTimetable(s: string): string[] {
 const toUtc = (ymd: string) => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))
 const DAY_MS = 86400000
 
+// 対象学年の一致規則（T61）。grades が空配列または未定義なら全学年対象（grade === null にも適用）。
+export function matchesGrade(grades: number[] | undefined, grade: number | null): boolean {
+  if (!grades || grades.length === 0) return true
+  return grade !== null && grades.includes(grade)
+}
+
 // 授業日の自動作成（Code.gs の lessonsToCreate_）と同じ規則。この関数を変えたら Code.gs も変えること
 // （scripts/groupSheet.check.mjs が同じ入力で両方の結果を突き合わせる）。
-// 授業のある日なら null。無いなら理由（closure / holiday だけは内訳に出すので中身も返す）。
-type DayOff = { reason: 'silent' } | { reason: 'closure'; closure: Closure } | { reason: 'holiday'; name: string }
+// 授業のある日なら null。無いなら理由（closure / event / holiday だけは内訳に出すので中身も返す）。
+type DayOff =
+  | { reason: 'silent' }
+  | { reason: 'closure'; closure: Closure }
+  | { reason: 'event'; event: SchoolEvent }
+  | { reason: 'holiday'; name: string }
 
 function dayOff(ymd: string, grade: number, schedule: Schedule, holidays: Map<string, string>): DayOff | null {
   if (!schedule.terms.some(t => t.start <= ymd && ymd <= t.end)) return { reason: 'silent' }
   if (schedule.exams.some(e => e.grades.includes(grade) && e.start <= ymd && ymd <= e.end)) return { reason: 'silent' }
-  // 休業期間が先。期間の中の祝日は休業期間の行だけにする
-  const closure = schedule.closures.find(c => c.start <= ymd && ymd <= c.end)
+  // 休業期間 → 学校行事 → 祝日の順。休業期間の中の行事・祝日、行事と重なった祝日は先の方だけ出す
+  const closure = schedule.closures.find(c => matchesGrade(c.grades, grade) && c.start <= ymd && ymd <= c.end)
   if (closure) return { reason: 'closure', closure }
+  const event = (schedule.events ?? []).find(e => matchesGrade(e.grades, grade) && e.start <= ymd && ymd <= e.end)
+  if (event) return { reason: 'event', event }
   const holiday = holidays.get(ymd)
   return holiday === undefined ? null : { reason: 'holiday', name: holiday }
+}
+
+// 登校日判定（Board.gs の schoolDayOff_ と同じ規則）。変えたら両方そろえること
+// （scripts/groupSheet.check.mjs が同じ入力で両方の結果を突き合わせる）。
+// 登校日なら null、非登校なら { reason, label }。学校行事は日曜・祝日より優先して登校日扱いとする。
+export function schoolDayOff(ymd: string, grade: number | null, schedule: Schedule): SchoolDayOff | null {
+  if (schedule.terms.length === 0) return { reason: 'noTerms', label: '学期が未登録' }
+  if (!schedule.terms.some(t => t.start <= ymd && ymd <= t.end)) return { reason: 'outOfTerm', label: '学期の外' }
+  const closure = schedule.closures.find(c => matchesGrade(c.grades, grade) && c.start <= ymd && ymd <= c.end)
+  if (closure) return { reason: 'closure', label: closure.name }
+  if ((schedule.events ?? []).some(e => matchesGrade(e.grades, grade) && e.start <= ymd && ymd <= e.end)) return null
+  if (new Date(toUtc(ymd)).getUTCDay() === 0) return { reason: 'sunday', label: '日曜日' }
+  const holiday = schedule.holidays.find(h => h.date === ymd)
+  if (holiday) return { reason: 'holiday', label: `祝日 ${holiday.name}` }
+  return null
 }
 
 const periodsByDay = (slots: string[]) => DAYS.map(d => slots.filter(s => s[0] === d).map(s => +s[1]).sort((a, b) => a - b)) // 月=0 … 土=5
@@ -77,6 +108,7 @@ export function remainingLessons(
   const lessons: CountedLesson[] = []
   const skipped: SkippedDay[] = []
   const skippedClosures = new Set<Closure>()
+  const skippedEvents = new Set<SchoolEvent>()
   const lastDay = new Date(toUtc(exam.start) - DAY_MS).toISOString().slice(0, 10) // 試験前日
   for (let t = toUtc(today); t < toUtc(exam.start); t += DAY_MS) {
     const ymd = new Date(t).toISOString().slice(0, 10)
@@ -87,13 +119,18 @@ export function remainingLessons(
       for (const period of byDay[dow - 1]) lessons.push({ date: ymd, period })
     } else if (off.reason === 'closure') {
       skippedClosures.add(off.closure)
+    } else if (off.reason === 'event') {
+      skippedEvents.add(off.event)
     } else if (off.reason === 'holiday') {
       skipped.push({ reason: 'holiday', start: ymd, end: ymd, name: off.name })
     }
   }
-  // 休業期間は、今日〜試験前日に収まる部分を1行にする
+  // 休業期間・学校行事は、今日〜試験前日に収まる部分を1行にする
   for (const c of skippedClosures) {
     skipped.push({ reason: 'closure', start: c.start > today ? c.start : today, end: c.end < lastDay ? c.end : lastDay, name: c.name })
+  }
+  for (const e of skippedEvents) {
+    skipped.push({ reason: 'event', start: e.start > today ? e.start : today, end: e.end < lastDay ? e.end : lastDay, name: e.name })
   }
   skipped.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0))
   return { kind: 'ok', count: lessons.length, examName: exam.name, lessons, skipped }

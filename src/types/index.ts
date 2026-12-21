@@ -1,3 +1,5 @@
+import type { SchoolDayOff } from '../utils/remainingLessons'
+
 export type AttendanceStatus =
   | 'present'    // 出席
   | 'absent'     // 欠席
@@ -59,6 +61,14 @@ export interface AttendanceData {
 // 今日の出欠。全校の表の学年組の一覧（担当教員はクラスID → 氏名）と、その1行分。
 // absent・late・earlyLeave は今日の値が誰にも無いとき null か未設定（「—」と出す）
 export interface BoardGroupRef { groupSsId: string; gradeClass: string; teachers: Record<string, string> }
+export interface BoardDayStatus {
+  allOff: SchoolDayOff | null
+  byGrade: Record<string, SchoolDayOff | null>
+}
+export interface BoardInit {
+  groups: BoardGroupRef[]
+  dayStatus: BoardDayStatus
+}
 export interface BoardRowData {
   enrolled: number
   confirmed: number
