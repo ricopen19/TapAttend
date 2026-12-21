@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { api } from '../gas/api'
-import type { BoardGroupRef, BoardRowData } from '../types'
-import { gradeOf, gradesOf, subtotalOf, unrecordedWithShr } from '../utils/boardRow'
+import type { BoardInit, BoardRowData } from '../types'
+import { boardAllOffMessage, gradeOf, gradesOf, planBoardLoad, subtotalOf, unrecordedWithShr } from '../utils/boardRow'
 
 interface Props {
   onSelectGroup: (groupSsId: string, gradeClass: string) => void
@@ -12,11 +12,10 @@ const ALL_GRADES = '全校'
 const cell = 'border border-gray-400 dark:border-gray-600 px-3 py-3'
 const dash = (n: number | null | undefined) => n ?? '—' // 今日の値が誰にも無いときは 0 と出さない
 
-// 今日の出欠。全校の学年組を1行ずつ。学年組の一覧が来たらすぐ名前の行を並べ、学年組ごとに読めた行から数字を埋める。行を押すとその学年組の画面（欠席連絡）が開く
+// 今日の出欠。全校の学年組を1行ずつ。getBoardInit で一覧と登校日判定を受け取り、登校している学年の組だけ並列で読み込む。行を押すとその学年組の画面（欠席連絡）が開く
 export function TodayBoard({ onSelectGroup }: Props) {
-  const [groups, setGroups] = useState<BoardGroupRef[] | null>(null)
+  const [boardInit, setBoardInit] = useState<BoardInit | null>(null)
   const [rows, setRows] = useState<Record<string, BoardRowData | null>>({}) // 学年組 → 中身。null は読めなかった行、キーが無いのは読み込み中
-  const [shrDay, setShrDay] = useState(false) // 今日が SHR のある日か。行とは別に届く（読めなければ false のまま）
   const [selectedGrade, setSelectedGrade] = useState(() => localStorage.getItem('tapattend-board-grade') || ALL_GRADES) // 開き直しても同じ学年を出す
   const [loadError, setLoadError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0) // 再読み込みのたびに増やす
@@ -24,21 +23,22 @@ export function TodayBoard({ onSelectGroup }: Props) {
   useEffect(() => {
     let alive = true
     const setRow = (groupSsId: string, row: BoardRowData | null) => alive && setRows(prev => ({ ...prev, [groupSsId]: row }))
-    api.getBoardGroups().then(
-      list => {
+    api.getBoardInit().then(
+      init => {
         if (!alive) return
-        setGroups(list)
-        const queue = [...list]
+        setBoardInit(init)
+        const plan = planBoardLoad(init.groups, init.dayStatus)
+        if (plan.allOff) return
+        const queue = [...plan.groupsToLoad]
         const next = () => { // 1件終わるたびに次を呼ぶ
           const g = queue.shift()
           if (!g || !alive) return
           api.getBoardRow(g.groupSsId, g.teachers).then(row => setRow(g.groupSsId, row), () => setRow(g.groupSsId, null)).finally(next)
         }
-        for (let i = 0; i < Math.min(MAX_PARALLEL, list.length); i++) next()
+        for (let i = 0; i < Math.min(MAX_PARALLEL, plan.groupsToLoad.length); i++) next()
       },
       e => alive && setLoadError(e instanceof Error ? e.message : String(e)),
     )
-    api.getShrDay().then(day => alive && setShrDay(day), () => {})
     return () => { alive = false }
   }, [attempt])
 
@@ -47,7 +47,7 @@ export function TodayBoard({ onSelectGroup }: Props) {
       <div className="p-4 text-center text-lg">
         <p className="text-red-500 mb-2">読み込みに失敗しました: {loadError}</p>
         <button
-          onClick={() => { setLoadError(null); setGroups(null); setRows({}); setShrDay(false); setAttempt(a => a + 1) }}
+          onClick={() => { setLoadError(null); setBoardInit(null); setRows({}); setAttempt(a => a + 1) }}
           className="border border-gray-300 dark:border-gray-600 dark:text-gray-300 px-4 py-2 rounded"
         >
           再読み込み
@@ -55,8 +55,18 @@ export function TodayBoard({ onSelectGroup }: Props) {
       </div>
     )
   }
-  if (!groups) return <div className="p-4 text-gray-400 text-center text-lg">読み込み中...</div>
+  if (!boardInit) return <div className="p-4 text-gray-400 text-center text-lg">読み込み中...</div>
+  const { groups, dayStatus } = boardInit
   if (groups.length === 0) return <div className="p-4 text-gray-400 text-center text-lg">クラスがありません。</div>
+
+  const plan = planBoardLoad(groups, dayStatus)
+  if (plan.allOff) {
+    return (
+      <div className="p-6 text-center text-lg text-gray-600 dark:text-gray-300">
+        {boardAllOffMessage(plan.allOff)}
+      </div>
+    )
+  }
 
   const grades = gradesOf(groups.map(g => g.gradeClass))
   const shown = grades.includes(selectedGrade) ? selectedGrade : ALL_GRADES // 覚えていた学年が無くなっていたら全校
@@ -86,6 +96,20 @@ export function TodayBoard({ onSelectGroup }: Props) {
         <tbody>
           {(shown === ALL_GRADES ? grades : [shown]).map(grade => {
             const members = groups.filter(g => gradeOf(g.gradeClass) === grade)
+            const gradeOff = plan.offByGrade[grade]
+            if (gradeOff) {
+              return (
+                <Fragment key={grade}>
+                  {members.map(g => (
+                    <tr key={g.groupSsId} className="text-gray-500 dark:text-gray-400">
+                      <td className={`${cell} font-bold whitespace-nowrap`}>{g.gradeClass}</td>
+                      <td colSpan={8} className={cell}>休業日（{gradeOff.label}）</td>
+                    </tr>
+                  ))}
+                </Fragment>
+              )
+            }
+            const shrDay = plan.shrDayByGrade[grade] ?? false
             const sub = subtotalOf(members.map(g => rows[g.groupSsId]))
             return (
               <Fragment key={grade}>
