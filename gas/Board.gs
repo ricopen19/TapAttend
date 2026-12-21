@@ -66,11 +66,12 @@ function shrToCreate_(columns, today, schedule, grade) {
   return schoolDayOff_(today, grade === undefined ? null : grade, schedule) === null
 }
 
-// 今日の列の列番号を、隣り合うものごとの組にする（今日の列は離れていることがある）。dates は FIRST_LESSON_COL 列目からの見出しの日付
-function todayRuns_(dates, today) {
+// 対象期間（startDate〜endDate、両端含む）の列の列番号を、隣り合うものごとの組にする。dates は FIRST_LESSON_COL 列目からの見出しの日付
+function dateRangeRuns_(dates, startDate, endDate) {
   const runs = []
   dates.forEach((d, i) => {
-    if (headerDate_(d) !== today) return
+    const ymd = headerDate_(d)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || ymd < startDate || ymd > endDate) return
     const col = FIRST_LESSON_COL + i
     const last = runs[runs.length - 1]
     if (last && last[last.length - 1] === col - 1) last.push(col)
@@ -79,8 +80,38 @@ function todayRuns_(dates, today) {
   return runs
 }
 
+// 今日の列の列番号を、隣り合うものごとの組にする（今日の列は離れていることがある）。dates は FIRST_LESSON_COL 列目からの見出しの日付
+const todayRuns_ = (dates, today) => dateRangeRuns_(dates, today, today)
+
+// 実在する yyyy-MM-dd かどうかを検証する（2026-02-30 等を拒否）
+function isValidYmd_(ymd) {
+  if (typeof ymd !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false
+  const y = +ymd.slice(0, 4), m = +ymd.slice(5, 7), d = +ymd.slice(8, 10)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d
+}
+
+// startDate〜endDate の日数（両端を含む）
+function daysInclusive_(startDate, endDate) {
+  const toUtc = ymd => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))
+  return Math.round((toUtc(endDate) - toUtc(startDate)) / 86400000) + 1
+}
+
+// startDate〜endDate の全日付（yyyy-MM-dd）配列
+function listDates_(startDate, endDate) {
+  const toUtc = ymd => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10))
+  const out = []
+  for (let t = toUtc(startDate); t <= toUtc(endDate); t += 86400000) {
+    out.push(new Date(t).toISOString().slice(0, 10))
+  }
+  return out
+}
+
 // 時限順（時限未設定は最後）、同じ時限は列の順
 const byPeriod_ = (a, b) => (a.period === null) - (b.period === null) || a.period - b.period || a.col - b.col
+
+// 日付昇順 → 時限順（T62）
+const byDateAndPeriod_ = (a, b) => (a.date === b.date ? byPeriod_(a, b) : (a.date < b.date ? -1 : 1))
 
 // 今日の出欠の1行分。生徒の今日の状態は、今日の列（休講を除く、SHR を含む）のうち値のある最も遅い時限の値。
 // 確認済みは今日の値がある生徒の数。誰にも値が無いとき、欠席・遅刻・早退は null（0 ではなく「値なし」）。在籍には値の無い生徒も数える。
@@ -122,20 +153,25 @@ function boardGroups_(classes) {
 
 // --- サーバ関数 ---
 
-// 学年組出席簿のうち今日の列と、A・B 列（番号・氏名）、今日の列の備考だけを読む（全体は読まない）。readGroupSheet_ と同じ形を返す。
-// 今日の列は離れていることがあるので、隣り合う列ごとに読む
-function readTodaySheet_(sheet, today) {
+// 学年組出席簿のうち対象期間（startDate〜endDate、両端含む）の列と、A・B 列（番号・氏名）、対象列の備考だけを読む（全体は読まない）。readGroupSheet_ と同じ形を返す。
+// 対象期間の列は離れていることがあるので、隣り合う列ごとに読む
+function readRangeSheet_(sheet, startDate, endDate) {
   const lastRow = sheet.getLastRow()
   const lastCol = sheet.getLastColumn()
   const bodyRows = Math.max(lastRow - HEADER_ROWS, 0)
   const students = studentsOf_(bodyRows > 0 ? sheet.getRange(HEADER_ROWS + 1, 1, bodyRows, 2).getValues() : [])
   const dates = lastCol >= FIRST_LESSON_COL ? sheet.getRange(1, FIRST_LESSON_COL, 1, lastCol - FIRST_LESSON_COL + 1).getValues()[0] : []
-  const columns = todayRuns_(dates, today).flatMap(run => {
+  const columns = dateRangeRuns_(dates, startDate, endDate).flatMap(run => {
     const rows = sheet.getRange(1, run[0], Math.max(lastRow, HEADER_ROWS), run.length).getValues()
     const notes = bodyRows > 0 ? sheet.getRange(HEADER_ROWS + 1, run[0], bodyRows, run.length).getNotes() : []
     return run.map((col, j) => lessonColumnOf_(col, rows.slice(0, HEADER_ROWS).map(r => r[j]), rows.slice(HEADER_ROWS).map(r => r[j]), notes.map(r => r[j])))
   })
   return { students, columns, bodyRows }
+}
+
+// 今日の列と、A・B 列（番号・氏名）、今日の列の備考だけを読む。readRangeSheet_ に委譲する。
+function readTodaySheet_(sheet, today) {
+  return readRangeSheet_(sheet, today, today)
 }
 
 const hasNote_ = note => String(note || '').trim() !== ''
@@ -233,4 +269,65 @@ function saveBoardEdits(groupSsId, edits) {
 // SHR を記録済みにする（空のセルを出席にする）。date は画面が開いている SHR の日付
 function recordShr(groupSsId, date) {
   withLock_(() => recordLessonIn_(getGroupSheet_(groupSsId), SHR_LABEL, date, 0))
+}
+
+// 担任出席簿（T62）。指定期間（両端含む最大31日）の生徒・全列（日付昇順 → byPeriod_ 順）・非登校日辞書を返す。
+// 閲覧専用のため SHR の自動作成や書き込みは行わない。
+function getHomeroomAttendance(groupSsId, startDate, endDate) {
+  if (!isValidYmd_(startDate) || !isValidYmd_(endDate)) {
+    throw new Error('日付の形式が不正です（yyyy-MM-dd）')
+  }
+  if (startDate > endDate) {
+    throw new Error('開始日は終了日以前にしてください')
+  }
+  if (daysInclusive_(startDate, endDate) > 31) {
+    throw new Error('期間は31日以内で指定してください')
+  }
+  const sheet = getGroupSheet_(groupSsId)
+  const { students, columns } = readRangeSheet_(sheet, startDate, endDate)
+  const group = boardGroups_(listClasses()).find(g => g.groupSsId === groupSsId)
+  const teachers = group ? group.teachers : {}
+  const grade = group ? gradeNumber_(group.gradeClass) : null
+  const sorted = columns.slice().sort(byDateAndPeriod_)
+  let dayOffs = {}
+  try {
+    let holidays = []
+    try {
+      holidays = holidaysBetween_(startDate, endDate)
+    } catch (e) {
+      console.error('祝日の取得に失敗しました（祝日なしとして扱います）: ' + e)
+    }
+    const schedule = { closures: readClosures_(), events: readEvents_(), holidays, terms: readTerms_() }
+    listDates_(startDate, endDate).forEach(ymd => {
+      const off = schoolDayOff_(ymd, grade, schedule)
+      if (off !== null) dayOffs[ymd] = off
+    })
+  } catch (e) {
+    console.error('予定の取得に失敗しました（全日登校日として扱います）: ' + e)
+    dayOffs = {}
+  }
+  return {
+    startDate,
+    endDate,
+    students: students.map(s => ({ number: s.number, name: s.name })),
+    columns: sorted.map(c => {
+      const cells = {}
+      students.forEach(s => {
+        const status = cellStatus_(c.values[s.index])
+        const note = c.notes[s.index] || ''
+        if (status !== null || note !== '') cells[s.number] = { status, note }
+      })
+      return {
+        date: c.date,
+        col: c.col,
+        period: c.period,
+        subject: c.subject,
+        teacher: teachers[c.classId] || '',
+        state: c.state,
+        shr: c.classId === SHR_LABEL,
+        cells,
+      }
+    }),
+    dayOffs,
+  }
 }
