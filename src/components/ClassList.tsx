@@ -12,6 +12,7 @@ interface Props {
   onSelectClass: (c: SchoolClass) => void
   onManageStudents: (id: string, name: string) => void
   onOpenBoard: () => void
+  onOpenHomeroom: (classes: SchoolClass[]) => void
   onOpenUrlSettings: (classes: SchoolClass[] | null) => void
   urlNotice?: string | null
   onDismissNotice?: () => void
@@ -36,6 +37,7 @@ export function ClassList({
   onSelectClass,
   onManageStudents,
   onOpenBoard,
+  onOpenHomeroom,
   onOpenUrlSettings,
   urlNotice,
   onDismissNotice,
@@ -175,9 +177,18 @@ export function ClassList({
           )}
         </div>
       )}
-      <button onClick={onOpenBoard} className="w-full mb-3 min-h-[56px] rounded-lg bg-blue-600 text-white text-xl font-bold active:opacity-70">
-        今日の出欠
-      </button>
+      <div className="flex gap-2 mb-3">
+        <button onClick={onOpenBoard} className="flex-1 min-h-[56px] rounded-lg bg-blue-600 text-white text-xl font-bold active:opacity-70">
+          今日の出欠
+        </button>
+        <button
+          onClick={() => classes && classes.length > 0 && !loadError && onOpenHomeroom(classes)}
+          disabled={!classes || classes.length === 0 || loadError !== null}
+          className="px-4 min-h-[56px] rounded-lg border border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300 text-base font-bold disabled:opacity-40 active:opacity-70 whitespace-nowrap"
+        >
+          担任出席簿
+        </button>
+      </div>
 
       {/* 担当フィルタ（T34, T57） */}
       <div className="mb-3 text-sm">

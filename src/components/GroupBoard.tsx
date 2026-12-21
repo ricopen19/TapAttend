@@ -6,6 +6,7 @@ import { formatMd } from '../utils/remainingLessons'
 
 interface Props {
   groupSsId: string
+  onOpenHomeroom: () => void
 }
 
 const cellClass = 'border border-gray-400 dark:border-gray-600 px-3 py-3'
@@ -13,7 +14,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // 学年組の画面（T42）。今日の SHR の列に、担任が欠席連絡（欠席・公欠・忌引・出停など）を入れる。
 // 入力は出席簿と同じ（生徒を選んで下のバーで状態を押す）。下側に、今日の全教科・SHR の備考を読むだけで出す
-export function GroupBoard({ groupSsId }: Props) {
+export function GroupBoard({ groupSsId, onOpenHomeroom }: Props) {
   const [group, setGroup] = useState<BoardGroup | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [isLocked, setIsLocked] = useState(true)
@@ -21,6 +22,7 @@ export function GroupBoard({ groupSsId }: Props) {
   const [selRow, setSelRow] = useState<number | null>(null)
   // google.script.run は呼び出し順を保証しないので、保存は前の保存が終わってから送る（失敗は読み直して戻す）
   const saveChain = useRef<Promise<void>>(Promise.resolve())
+  const saveFailed = useRef(false)
 
   const load = useCallback(async () => {
     setLoadError(null)
@@ -42,12 +44,26 @@ export function GroupBoard({ groupSsId }: Props) {
     const note = shr?.cells[number]?.note ?? ''
     setGroup(prev => prev && { ...prev, columns: prev.columns.map(c => (c.shr ? { ...c, cells: { ...c.cells, [number]: { status, note } } } : c)) })
     setSelRow(null)
+    saveFailed.current = false
     saveChain.current = saveChain.current
       .then(() => api.saveBoardEdits(groupSsId, [{ number, date: lesson.date, period: lesson.period, status, note }]))
       .catch(async e => {
+        saveFailed.current = true
         alert('欠席連絡の保存に失敗しました。画面を読み直します: ' + errorText(e))
         await load()
       })
+  }
+
+  const openHomeroom = async () => {
+    if (busy) return
+    setBusy(true)
+    setSelRow(null)
+    try {
+      await saveChain.current
+      if (!saveFailed.current) onOpenHomeroom()
+    } finally {
+      setBusy(false)
+    }
   }
 
   const record = async () => {
@@ -83,6 +99,14 @@ export function GroupBoard({ groupSsId }: Props) {
         <span className="font-bold">
           {lesson ? `${formatMd(lesson.date)}SHR${lesson.state === 'unrecorded' ? '（未記録）' : ''}` : '今日は SHR の列がありません（学期の外・祝日・休業期間・日曜）'}
         </span>
+        <button
+          type="button"
+          onClick={openHomeroom}
+          disabled={busy}
+          className="px-3 py-2 rounded font-medium border border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300 disabled:opacity-40 active:opacity-70 whitespace-nowrap"
+        >
+          出席簿を見る
+        </button>
         <button
           onClick={() => { setSelRow(null); setIsLocked(!isLocked) }}
           className={`ml-auto px-4 py-2 rounded font-medium border ${

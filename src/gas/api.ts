@@ -1,5 +1,5 @@
 import type { CountedLesson, Schedule } from '../utils/remainingLessons'
-import type { AttendanceData, AttendanceEdit, AttendanceStatus, BoardGroup, BoardInit, BoardRowData, Lesson, SchoolClass, Student } from '../types'
+import type { AttendanceData, AttendanceEdit, AttendanceStatus, BoardGroup, BoardInit, BoardRowData, HomeroomAttendance, Lesson, SchoolClass, Student } from '../types'
 
 interface GoogleScriptRunner {
   withSuccessHandler: (fn: (result: unknown) => void) => GoogleScriptRunner
@@ -126,6 +126,18 @@ export const api = {
   },
   saveBoardEdits: (groupSsId: string, edits: AttendanceEdit[]) => run<void>('saveBoardEdits', groupSsId, edits),
   recordShr: (groupSsId: string, date: string) => run<void>('recordShr', groupSsId, date),
+  // 担任出席簿（T62）。google.script.run は null のプロパティを落とすので、column.period / cell.status / dayOffs を復元する
+  getHomeroomAttendance: async (groupSsId: string, startDate: string, endDate: string) => {
+    const data = await run<HomeroomAttendance>('getHomeroomAttendance', groupSsId, startDate, endDate)
+    const columns = (data.columns ?? []).map(c => ({
+      ...c,
+      period: c.period ?? null,
+      cells: Object.fromEntries(
+        Object.entries(c.cells ?? {}).map(([n, cell]) => [n, { ...cell, status: cell.status ?? null }]),
+      ),
+    }))
+    return { ...data, columns, dayOffs: data.dayOffs ?? {} }
+  },
   // T57: 開いた人のメールアドレスと「教員」タブの担当教員名を返す（メールが取れなければ両方空文字）
   getMyTeacher: () => run<{ email: string; teacher: string }>('getMyTeacher'),
   setMyTeacher: (name: string) => run<void>('setMyTeacher', name),

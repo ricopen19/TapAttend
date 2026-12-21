@@ -100,6 +100,18 @@ export interface BoardGroup {
   notes: BoardNote[]
 }
 
+// 担任出席簿（T62）。columns は対象期間内の列（日付昇順 → 時限順）、dayOffs は非登校日だけキーを持つ
+export interface HomeroomColumn extends BoardColumn {
+  date: string // yyyy-MM-dd
+}
+export interface HomeroomAttendance {
+  startDate: string
+  endDate: string
+  students: Student[]
+  columns: HomeroomColumn[]
+  dayOffs: Record<string, SchoolDayOff>
+}
+
 export interface AttendanceEdit extends Lesson {
   number: number
   status: AttendanceStatus | null

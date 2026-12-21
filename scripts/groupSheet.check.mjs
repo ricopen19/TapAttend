@@ -16,10 +16,11 @@ for (const order of [
   vm.runInNewContext(order.map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n'))
 }
 const src = ['Board.gs', 'Code.gs', 'Teachers.gs'].map(f => fs.readFileSync(new URL(`../gas/${f}`, import.meta.url), 'utf8')).join('\n')
-const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, schoolDayOff_, boardDayStatus_, gradeNumber_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_ } = vm.runInNewContext(
-  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, schoolDayOff_, boardDayStatus_, gradeNumber_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_ })',
+const { inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, schoolDayOff_, boardDayStatus_, gradeNumber_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, dateRangeRuns_, readRangeSheet_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_, latestSymbols_ } = vm.runInNewContext(
+  src + '\n;({ inheritedRows_, lessonsToCreate_, backfillRange_, lessonsNotYetOnSheet_, lessonKey_, cellStatus_, lessonState_, shrToCreate_, schoolDayOff_, boardDayStatus_, gradeNumber_, summarizeToday_, readGroupSheet_, inheritedByNumber_, inheritedSymbolOf_, unrecordedLessons_, todayRuns_, dateRangeRuns_, readRangeSheet_, readTodaySheet_, boardGroups_, lookupTeacher_, planTeacherWrite_, buildAllowedIds_, isAllowedId_, latestSymbols_ })',
 )
 const { lessonsToCreate, schoolDayOff } = await import('../src/utils/remainingLessons.ts')
+const { dailyRepresentativeStatus } = await import('../src/utils/homeroomAttendance.ts')
 
 const eq = (actual, expected, label) => {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -949,6 +950,155 @@ eq(make('', 1, '2026-12-07', '2026-12-14', sched()), [], '時間割が空')
     })
     const bg = env.call('getBoardGroup', GROUP1_ID)
     eq(bg.columns.some(c => c.shr), true, 'getBoardGroup: 祝日に自学年行事があれば SHR 列を作る')
+  }
+
+  // --- T62: dateRangeRuns_ / readRangeSheet_ / latestSymbols_ 突き合わせ / getHomeroomAttendance ---
+  {
+    // 1. dateRangeRuns_ と readRangeSheet_ / readTodaySheet_ 回帰
+    const D1 = '2026-12-01', D2 = '2026-12-02', D3 = '2026-12-03', D4 = '2026-12-04', D5 = '2026-12-05'
+    eq(
+      dateRangeRuns_([D1, D2, D5, D3, 'bad', D4, D2], D2, D4),
+      [[4], [6], [8, 9]],
+      'dateRangeRuns_: 対象期間の離散した列だけを連続区間ごとに切り出す',
+    )
+    const g = [
+      ['日付', '', D1, D2, D3, D5, D2, D4],
+      ['時限', '', '1', 'SHR', '2', '1', '3', '1'],
+      ['科目', '', '数学', 'SHR', '英語', '理科', '国語', '社会'],
+      ['クラスID', '', 'c1', 'SHR', 'c2', 'c3', 'c4', 'c5'],
+      ['状態', '', '', '未記録', '', '', '', ''],
+      [1, 'あ', '○', '／', '遅', '○', '', '早'],
+      [2, 'い', '○', '', '○', '○', '公', ''],
+    ]
+    const asked = []
+    const fake = {
+      getLastColumn: () => 8,
+      getLastRow: () => g.length,
+      getRange: (r, c, nr, nc) => {
+        asked.push([r, c, nr, nc])
+        const cut = grid => grid.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc))
+        return { getValues: () => cut(g), getNotes: () => cut(g).map(row => row.map(() => '')) }
+      },
+    }
+    eq(readRangeSheet_(fake, D2, D2), readTodaySheet_(fake, D2), 'readRangeSheet_(d, d) が readTodaySheet_(d) と同じ結果')
+    asked.length = 0
+    const ranged = readRangeSheet_(fake, D2, D4)
+    eq(ranged.columns.map(c => [c.col, c.date, c.period]), [[4, D2, 0], [5, D3, 2], [7, D2, 3], [8, D4, 1]], 'readRangeSheet_ が対象期間の列だけを読む')
+    eq(asked.some(([r, c, nr, nc]) => r === 1 && c === 1 && nc >= 8 && nr > 1), false, 'シート全体は読まない')
+    eq(asked.some(([, c, nr, nc]) => nr > 1 && c <= 3 && 3 <= c + nc - 1), false, '範囲外の3列目(D1)は読まない')
+    eq(asked.some(([, c, nr, nc]) => nr > 1 && c <= 6 && 6 <= c + nc - 1), false, '範囲外の6列目(D5)は読まない')
+
+    // 2. latestSymbols_ と TS dailyRepresentativeStatus の完全突き合わせ
+    const SYMBOL_TO_STATUS_MAP = { '○': 'present', '／': 'absent', '遅': 'late', '早': 'earlyLeave', '公': 'official', '忌': 'mourning', '停': 'suspension', '': null }
+    const STATUS_TO_SYMBOL_MAP = { present: '○', absent: '／', late: '遅', earlyLeave: '早', official: '公', mourning: '忌', suspension: '停' }
+    const cases = [
+      { label: 'SHR欠席→2限遅刻', cols: [{ period: 0, state: 'recorded', values: ['／'] }, { period: 2, state: 'recorded', values: ['遅'] }] },
+      { label: '1限出席→3限早退→4限休講欠席', cols: [{ period: 1, state: 'recorded', values: ['○'] }, { period: 3, state: 'recorded', values: ['早'] }, { period: 4, state: 'cancelled', values: ['／'] }] },
+      { label: '同時限重複(出席 vs 欠席)', cols: [{ period: 2, state: 'recorded', values: ['○'] }, { period: 2, state: 'recorded', values: ['／'] }] },
+      { label: '同時限重複(遅刻 vs 公欠)', cols: [{ period: 2, state: 'recorded', values: ['遅'] }, { period: 2, state: 'recorded', values: ['公'] }] },
+      { label: '同時限重複(早退 vs 出席)', cols: [{ period: 2, state: 'recorded', values: ['早'] }, { period: 2, state: 'recorded', values: ['○'] }] },
+      { label: '時限未設定のみの列', cols: [{ period: null, state: 'recorded', values: ['／'] }] },
+      { label: '休講のみの列', cols: [{ period: 1, state: 'cancelled', values: ['／'] }] },
+      { label: '空セルのみ', cols: [{ period: 1, state: 'unrecorded', values: [''] }] },
+    ]
+    for (const tc of cases) {
+      const gasSym = latestSymbols_(tc.cols, 1)[0]
+      const tsCols = tc.cols.map((c, idx) => ({
+        date: D1,
+        col: 3 + idx,
+        period: c.period,
+        subject: c.period === 0 ? 'SHR' : '数学',
+        teacher: '',
+        state: c.state,
+        shr: c.period === 0,
+        cells: c.values[0] ? { 1: { status: SYMBOL_TO_STATUS_MAP[c.values[0]], note: '' } } : {},
+      }))
+      const tsStatus = dailyRepresentativeStatus(tsCols, 1)
+      eq(tsStatus ? STATUS_TO_SYMBOL_MAP[tsStatus] : '', gasSym, `latestSymbols_ と dailyRepresentativeStatus の一致: ${tc.label}`)
+    }
+
+    // 3. getHomeroomAttendance 引数検証・未登録 ID 拒否（openById を呼ばない）
+    for (const [label, args] of [
+      ['不正日付(2026-02-30)', [GROUP1_ID, '2026-02-01', '2026-02-30']],
+      ['不正形式', [GROUP1_ID, '2026/12/01', '2026-12-07']],
+      ['start > end', [GROUP1_ID, '2026-12-08', '2026-12-07']],
+      ['32日間', [GROUP1_ID, '2026-12-01', '2027-01-01']],
+    ]) {
+      const env = createGasEnv()
+      let threw = false
+      try {
+        env.call('getHomeroomAttendance', ...args)
+      } catch {
+        threw = true
+      }
+      eq(threw, true, `getHomeroomAttendance が拒否する: ${label}`)
+      eq(env.stats.openByIdCalls, [], `getHomeroomAttendance(${label}): openById を呼ばない`)
+    }
+    {
+      const env = createGasEnv()
+      env.expectThrow('getHomeroomAttendance', [OTHER_GROUP_ID, '2026-12-01', '2026-12-07'], GROUP_ERR, '未登録 groupSsId を拒否')
+      eq(env.stats.openByIdCalls.includes(OTHER_GROUP_ID), false, '未登録 groupSsId で組 SS を開かない')
+    }
+
+    // 4. ちょうど31日間は通る＋学年別休業・日曜行事・列のソート・teachers 表示
+    {
+      const termSheet = makeMockSheet('学期', [['名称', '開始日', '終了日'], ['2学期', '2026-09-01', '2026-12-31']])
+      const closureSheet = makeMockSheet('休業期間', [
+        ['名称', '開始日', '終了日', '1年', '2年', '3年'],
+        ['1年家庭学習', '2026-12-07', '2026-12-07', true, false, false],
+        ['2年家庭学習', '2026-12-08', '2026-12-08', false, true, false],
+      ])
+      const eventSheet = makeMockSheet('行事', [
+        ['名称', '開始日', '終了日', '1年', '2年', '3年'],
+        ['日曜参観', '2026-12-13', '', true, false, false],
+      ])
+      const env = createGasEnv({
+        extraMasterSheets: [termSheet, closureSheet, eventSheet],
+        holidays: [{ date: '2026-12-10', name: 'テスト祝' }],
+        groupLessonCols: [
+          { date: '2026-12-02', period: 1, subject: '数学', classId: CLASS1_ID, stateRaw: '', values: ['○', '／'] },
+          { date: '2026-12-01', period: '', subject: '数学', classId: CLASS1_ID, stateRaw: '', values: ['○', ''] },
+          { date: '2026-12-01', period: 'SHR', subject: 'SHR', classId: 'SHR', stateRaw: '未記録', values: ['', ''] },
+        ],
+        today: '2026-12-07',
+      })
+      const res = env.call('getHomeroomAttendance', GROUP1_ID, '2026-12-01', '2026-12-31')
+      eq([res.startDate, res.endDate, res.students.length], ['2026-12-01', '2026-12-31', 2], 'ちょうど31日間が通る')
+      eq(res.columns.map(c => [c.date, c.period, c.teacher]), [
+        ['2026-12-01', 0, ''],
+        ['2026-12-01', null, '田中'],
+        ['2026-12-02', 1, '田中'],
+      ], 'columns が日付昇順 → byPeriod_ 順で teacher 付き')
+      eq(res.dayOffs['2026-12-07'], { reason: 'closure', label: '1年家庭学習' }, '1年の休業日が dayOffs に入る')
+      eq(res.dayOffs['2026-12-08'], undefined, '2年の休業日は1年の dayOffs に入らない')
+      eq(res.dayOffs['2026-12-10'], { reason: 'holiday', label: '祝日 テスト祝' }, '祝日が dayOffs に入る')
+      eq(res.dayOffs['2026-12-13'], undefined, '日曜行事の日は登校日（キー無し）')
+      eq(res.dayOffs['2026-12-20'], { reason: 'sunday', label: '日曜日' }, '行事の無い日曜は dayOffs に入る')
+    }
+
+    // 5. 祝日取得失敗時は [] としてログ出力のみ（他の予定は生きる）
+    {
+      const termSheet = makeMockSheet('学期', [['名称', '開始日', '終了日'], ['2学期', '2026-09-01', '2026-12-31']])
+      const closureSheet = makeMockSheet('休業期間', [['名称', '開始日', '終了日', '1年', '2年', '3年'], ['1年休', '2026-12-07', '2026-12-07', true, false, false]])
+      const env = createGasEnv({
+        extraMasterSheets: [termSheet, closureSheet],
+        holidayError: new Error('calendar down'),
+        today: '2026-12-07',
+      })
+      const res = env.call('getHomeroomAttendance', GROUP1_ID, '2026-12-07', '2026-12-08')
+      eq(res.dayOffs, { '2026-12-07': { reason: 'closure', label: '1年休' } }, '祝日失敗時も他の予定は適用')
+      eq(env.stats.errorLogs.length, 1, '祝日失敗をログ出力')
+    }
+
+    // 6. 予定タブ取得失敗時は dayOffs: {} としてログ出力のみ
+    {
+      const badTermSheet = makeMockSheet('学期', [['名称', '開始日', '終了日'], ['2学期', '2026-09-01', '2026-12-31']])
+      badTermSheet.getRange = () => { throw new Error('sheet read error') }
+      const env = createGasEnv({ extraMasterSheets: [badTermSheet], today: '2026-12-07' })
+      const res = env.call('getHomeroomAttendance', GROUP1_ID, '2026-12-07', '2026-12-13')
+      eq(res.dayOffs, {}, '予定取得失敗時は dayOffs: {}')
+      eq(env.stats.errorLogs.length, 1, '予定取得失敗をログ出力')
+    }
   }
 }
 
